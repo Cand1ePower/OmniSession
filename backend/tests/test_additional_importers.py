@@ -49,6 +49,185 @@ def test_parse_deepseek_markdown_transcript(tmp_path: Path) -> None:
     assert [message.role for message in result.conversations[0].messages] == ["user", "assistant"]
 
 
+def test_parse_deepseek_message_export_splits_by_chat_id(tmp_path: Path) -> None:
+    export = tmp_path / "deepseek.json"
+    export.write_text(
+        json.dumps(
+            {
+                "messages": [
+                    {"chat_id": "chat-1", "role": "user", "content": "第一场问题"},
+                    {"chat_id": "chat-1", "role": "assistant", "content": "第一场回答"},
+                    {"chat_id": "chat-2", "role": "user", "content": "第二场问题"},
+                    {"chat_id": "chat-2", "role": "assistant", "content": "第二场回答"},
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    result = parse_vendor_export(export, source_kind="deepseek")
+
+    assert result.errors == []
+    assert len(result.conversations) == 2
+    assert [conversation.source_conversation_id for conversation in result.conversations] == ["chat-1", "chat-2"]
+    assert [message.content for message in result.conversations[0].messages] == ["第一场问题", "第一场回答"]
+    assert [message.content for message in result.conversations[1].messages] == ["第二场问题", "第二场回答"]
+
+
+def test_parse_deepseek_sessions_and_messages_export(tmp_path: Path) -> None:
+    export = tmp_path / "deepseek-sessions.json"
+    export.write_text(
+        json.dumps(
+            {
+                "sessions": [
+                    {"id": "s-1", "title": "导入 DeepSeek"},
+                    {"id": "s-2", "title": "整理项目"},
+                ],
+                "messages": [
+                    {"chat_session_id": "s-1", "role": "USER", "content": "怎么导出？"},
+                    {"chat_session_id": "s-1", "role": "ASSISTANT", "content": "去数据管理下载。"},
+                    {"chat_session_id": "s-2", "role": "USER", "content": "列一下任务。"},
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    result = parse_vendor_export(export, source_kind="deepseek")
+
+    assert result.errors == []
+    assert len(result.conversations) == 2
+    assert [conversation.title for conversation in result.conversations] == ["导入 DeepSeek", "整理项目"]
+    assert [message.role for message in result.conversations[0].messages] == ["user", "assistant"]
+
+
+def test_parse_deepseek_prompt_response_pairs(tmp_path: Path) -> None:
+    export = tmp_path / "deepseek-pairs.json"
+    export.write_text(
+        json.dumps(
+            {
+                "id": "pair-1",
+                "title": "DeepSeek 成对消息",
+                "history": [
+                    {"prompt": "第一问", "response": "第一答"},
+                    {"prompt": "第二问", "response": "第二答"},
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    result = parse_vendor_export(export, source_kind="deepseek")
+
+    assert result.errors == []
+    assert len(result.conversations) == 1
+    assert [message.role for message in result.conversations[0].messages] == ["user", "assistant", "user", "assistant"]
+    assert [message.content for message in result.conversations[0].messages] == ["第一问", "第一答", "第二问", "第二答"]
+
+
+def test_parse_deepseek_question_answer_list(tmp_path: Path) -> None:
+    export = tmp_path / "deepseek-qa.json"
+    export.write_text(
+        json.dumps(
+            [
+                {"conversation_id": "qa-1", "question": "怎么导入？", "answer": "拖入导出的文件。"},
+                {"conversation_id": "qa-1", "question": "怎么搜索？", "answer": "在顶部输入关键词。"},
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    result = parse_vendor_export(export, source_kind="deepseek")
+
+    assert result.errors == []
+    assert len(result.conversations) == 1
+    assert [message.role for message in result.conversations[0].messages] == ["user", "assistant", "user", "assistant"]
+    assert result.conversations[0].messages[0].content == "怎么导入？"
+    assert result.conversations[0].messages[1].content == "拖入导出的文件。"
+
+
+def test_parse_deepseek_wrapped_message_objects(tmp_path: Path) -> None:
+    export = tmp_path / "deepseek-wrapped.json"
+    export.write_text(
+        json.dumps(
+            {
+                "chat_messages": [
+                    {"chat_session_id": "wrap-1", "message": {"role": "user", "content": "用户消息"}},
+                    {"chat_session_id": "wrap-1", "message": {"role": "assistant", "content": "助手消息"}},
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    result = parse_vendor_export(export, source_kind="deepseek")
+
+    assert result.errors == []
+    assert len(result.conversations) == 1
+    assert result.conversations[0].source_conversation_id == "wrap-1"
+    assert [message.role for message in result.conversations[0].messages] == ["user", "assistant"]
+    assert [message.content for message in result.conversations[0].messages] == ["用户消息", "助手消息"]
+
+
+def test_parse_deepseek_official_mapping_export(tmp_path: Path) -> None:
+    export = tmp_path / "conversations.json"
+    export.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "official-1",
+                    "title": "官方 DeepSeek 导出",
+                    "inserted_at": "2026-04-02T21:48:24.388000+08:00",
+                    "updated_at": "2026-04-02T21:48:44.204000+08:00",
+                    "mapping": {
+                        "root": {"id": "root", "parent": None, "children": ["1"], "message": None},
+                        "1": {
+                            "id": "1",
+                            "parent": "root",
+                            "children": ["2"],
+                            "message": {
+                                "model": "deepseek-chat",
+                                "inserted_at": "2026-04-02T21:48:24.388000+08:00",
+                                "fragments": [{"type": "REQUEST", "content": "用户第一问"}],
+                            },
+                        },
+                        "2": {
+                            "id": "2",
+                            "parent": "1",
+                            "children": [],
+                            "message": {
+                                "model": "deepseek-chat",
+                                "inserted_at": "2026-04-02T21:48:24.389000+08:00",
+                                "fragments": [
+                                    {"type": "SEARCH", "results": [{"title": "不应进入主消息"}]},
+                                    {"type": "THINK", "content": "简短推理"},
+                                    {"type": "RESPONSE", "content": "助手第一答"},
+                                ],
+                            },
+                        },
+                    },
+                }
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    result = parse_vendor_export(export, source_kind="deepseek")
+
+    assert result.errors == []
+    assert len(result.conversations) == 1
+    assert result.conversations[0].source_conversation_id == "official-1"
+    assert result.conversations[0].title == "官方 DeepSeek 导出"
+    assert [message.role for message in result.conversations[0].messages] == ["user", "reasoning", "assistant"]
+    assert [message.content for message in result.conversations[0].messages] == ["用户第一问", "简短推理", "助手第一答"]
+
+
 def test_parse_codex_jsonl_session(tmp_path: Path) -> None:
     session = tmp_path / "codex.jsonl"
     session.write_text(

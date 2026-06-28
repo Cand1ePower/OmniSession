@@ -12,6 +12,7 @@ from app.db.connection import get_connection, transaction
 from app.db.repository import (
     create_import_task,
     create_or_get_source,
+    delete_conversations,
     finish_import_task,
     get_conversation,
     get_import_task,
@@ -26,6 +27,8 @@ from app.importers.vendor_files import VendorImportError, parse_vendor_export
 from app.models.schemas import (
     ConversationDetail,
     ConversationListItem,
+    DeleteConversationsRequest,
+    DeleteConversationsResponse,
     HealthResponse,
     ImportTaskResponse,
     MessageItem,
@@ -194,6 +197,16 @@ def conversations(
     return [ConversationListItem(**dict(row)) for row in rows]
 
 
+@router.post("/conversations/delete", response_model=DeleteConversationsResponse)
+def delete_conversation_selection(payload: DeleteConversationsRequest) -> DeleteConversationsResponse:
+    conversation_ids = sorted(set(payload.conversation_ids))
+    if not conversation_ids:
+        raise HTTPException(status_code=400, detail="No conversations selected")
+    with transaction() as connection:
+        deleted_conversations, deleted_messages = delete_conversations(connection, conversation_ids=conversation_ids)
+    return DeleteConversationsResponse(deleted_conversations=deleted_conversations, deleted_messages=deleted_messages)
+
+
 @router.get("/conversations/{conversation_id}", response_model=ConversationDetail)
 def conversation_detail(conversation_id: int) -> ConversationDetail:
     with get_connection() as connection:
@@ -223,6 +236,22 @@ def conversation_detail(conversation_id: int) -> ConversationDetail:
             for message in message_rows
         ],
     )
+
+
+@router.delete("/conversations/{conversation_id}", response_model=DeleteConversationsResponse)
+def delete_conversation(conversation_id: int) -> DeleteConversationsResponse:
+    with transaction() as connection:
+        deleted_conversations, deleted_messages = delete_conversations(connection, conversation_ids=[conversation_id])
+    if deleted_conversations == 0:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return DeleteConversationsResponse(deleted_conversations=deleted_conversations, deleted_messages=deleted_messages)
+
+
+@router.delete("/conversations", response_model=DeleteConversationsResponse)
+def delete_conversation_batch(source: str = Query(min_length=1)) -> DeleteConversationsResponse:
+    with transaction() as connection:
+        deleted_conversations, deleted_messages = delete_conversations(connection, source_kind=source)
+    return DeleteConversationsResponse(deleted_conversations=deleted_conversations, deleted_messages=deleted_messages)
 
 
 @router.get("/search", response_model=list[SearchResult])

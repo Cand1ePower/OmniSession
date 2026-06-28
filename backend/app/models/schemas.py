@@ -56,3 +56,12 @@ class SearchResult(BaseModel):
     source_kind: str
     role: str
     snippet: str
+
+
+class DeleteConversationsRequest(BaseModel):
+    conversation_ids: list[int] = Field(default_factory=list)
+
+
+class DeleteConversationsResponse(BaseModel):
+    deleted_conversations: int
+    deleted_messages: int

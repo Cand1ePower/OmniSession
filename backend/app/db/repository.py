@@ -105,7 +105,7 @@ def insert_conversation(
     source_id: int,
     conversation: ImportedConversation,
 ) -> bool:
-    if conversation.source_kind in {"codex", "claude_code"} and conversation.source_conversation_id:
+    if conversation.source_kind in {"codex", "claude_code", "deepseek"} and conversation.source_conversation_id:
         existing = connection.execute(
             """
             SELECT id FROM conversations
@@ -290,6 +290,43 @@ def list_messages(connection: sqlite3.Connection, conversation_id: int) -> list[
             (conversation_id,),
         )
     )
+
+
+def delete_conversations(
+    connection: sqlite3.Connection,
+    *,
+    source_kind: str | None = None,
+    conversation_ids: list[int] | None = None,
+) -> tuple[int, int]:
+    clauses = []
+    params: list[object] = []
+    if source_kind:
+        clauses.append("source_kind = ?")
+        params.append(source_kind)
+    if conversation_ids:
+        placeholders = ",".join("?" for _ in conversation_ids)
+        clauses.append(f"id IN ({placeholders})")
+        params.extend(conversation_ids)
+    if not clauses:
+        raise ValueError("delete_conversations requires source_kind or conversation_ids")
+
+    where = " AND ".join(clauses)
+    rows = connection.execute(f"SELECT id FROM conversations WHERE {where}", params).fetchall()
+    ids = [int(row["id"]) for row in rows]
+    if not ids:
+        return 0, 0
+
+    placeholders = ",".join("?" for _ in ids)
+    message_count = int(
+        connection.execute(
+            f"SELECT count(*) AS count FROM messages WHERE conversation_id IN ({placeholders})",
+            ids,
+        ).fetchone()["count"]
+    )
+    connection.execute(f"DELETE FROM message_fts WHERE conversation_id IN ({placeholders})", ids)
+    connection.execute(f"DELETE FROM messages WHERE conversation_id IN ({placeholders})", ids)
+    connection.execute(f"DELETE FROM conversations WHERE id IN ({placeholders})", ids)
+    return len(ids), message_count
 
 
 def search_messages(

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import './App.css'
 
-const API_BASE = import.meta.env.VITE_API_BASE ?? 'http://127.0.0.1:8000/api'
+const queryApiBase = new URLSearchParams(window.location.search).get('apiBase')
+const API_BASE = queryApiBase ?? import.meta.env.VITE_API_BASE ?? 'http://127.0.0.1:8000/api'
 
 type ProviderKind = 'chatgpt' | 'gemini' | 'deepseek' | 'codex' | 'claude-code'
 
@@ -46,6 +47,12 @@ type SearchResult = {
   source_kind: string
   role: string
   snippet: string
+}
+
+type DeleteConversationsResponse = {
+  deleted_conversations: number
+  deleted_messages: number
+  detail?: string
 }
 
 type Provider = {
@@ -136,6 +143,7 @@ function App() {
   const [loadingList, setLoadingList] = useState(false)
   const [loadingDetail, setLoadingDetail] = useState(false)
   const [loadingSearch, setLoadingSearch] = useState(false)
+  const [deletingConversations, setDeletingConversations] = useState(false)
   const [importingKind, setImportingKind] = useState<ProviderKind | null>(null)
   const [task, setTask] = useState<ImportTask | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -145,6 +153,9 @@ function App() {
   const [expandedMessages, setExpandedMessages] = useState<Set<number>>(new Set())
   const [showEvents, setShowEvents] = useState(false)
   const [detailOpen, setDetailOpen] = useState(false)
+  const [batchMode, setBatchMode] = useState(false)
+  const [selectedConversationIds, setSelectedConversationIds] = useState<Set<number>>(new Set())
+  const [pendingDeleteId, setPendingDeleteId] = useState<number | null>(null)
 
   const provider = providers.find((item) => item.kind === activeProvider) ?? providers[0]
   const isSearching = query.trim().length > 0
@@ -268,6 +279,18 @@ function App() {
     setDetailOpen(false)
   }, [activeProvider, conversations, provider.sourceKind, selectedId])
 
+  useEffect(() => {
+    setBatchMode(false)
+    setSelectedConversationIds(new Set())
+    setPendingDeleteId(null)
+  }, [activeProvider, query])
+
+  useEffect(() => {
+    if (!pendingDeleteId) return
+    const timer = window.setTimeout(() => setPendingDeleteId(null), 3000)
+    return () => window.clearTimeout(timer)
+  }, [pendingDeleteId])
+
   async function uploadExport(file: File, uploadProvider: Provider) {
     if (!uploadProvider.endpoint) return
     setImportingKind(uploadProvider.kind)
@@ -310,9 +333,108 @@ function App() {
     }
   }
 
+  async function deleteConversationsByIds(ids: number[]) {
+    const uniqueIds = Array.from(new Set(ids))
+    if (uniqueIds.length === 0) return
+    setDeletingConversations(true)
+    setError(null)
+    try {
+      const response = await fetch(`${API_BASE}/conversations/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conversation_ids: uniqueIds }),
+      })
+      let data = (await response.json()) as DeleteConversationsResponse
+      if (!response.ok && response.status === 405) {
+        data = await deleteConversationsWithLegacyEndpoint(uniqueIds)
+      } else if (!response.ok) {
+        throw new Error(data.detail ?? `删除失败：${response.status}`)
+      }
+      setTask({
+        id: Date.now(),
+        kind: provider.sourceKind,
+        status: 'deleted',
+        total_items: data.deleted_conversations,
+        processed_items: data.deleted_conversations,
+        imported_items: data.deleted_conversations,
+        skipped_items: data.deleted_messages,
+      })
+      if (selectedId && uniqueIds.includes(selectedId)) {
+        setSelectedId(null)
+        setDetail(null)
+        setDetailOpen(false)
+      }
+      setPendingDeleteId(null)
+      setBatchMode(false)
+      setSelectedConversationIds(new Set())
+      setSearchResults([])
+      await loadConversations()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '删除失败')
+    } finally {
+      setDeletingConversations(false)
+    }
+  }
+
+  async function deleteConversationsWithLegacyEndpoint(ids: number[]) {
+    const total: DeleteConversationsResponse = {
+      deleted_conversations: 0,
+      deleted_messages: 0,
+    }
+    for (const id of ids) {
+      const response = await fetch(`${API_BASE}/conversations/${id}`, { method: 'DELETE' })
+      const data = (await response.json()) as DeleteConversationsResponse
+      if (!response.ok) throw new Error(data.detail ?? `删除失败：${response.status}`)
+      total.deleted_conversations += data.deleted_conversations
+      total.deleted_messages += data.deleted_messages
+    }
+    return total
+  }
+
   function selectConversation(conversationId: number) {
+    if (batchMode) {
+      toggleBatchSelection(conversationId)
+      return
+    }
+    setPendingDeleteId(null)
     setSelectedId(conversationId)
     setDetailOpen(true)
+  }
+
+  function toggleBatchSelection(conversationId: number) {
+    setPendingDeleteId(null)
+    setSelectedConversationIds((current) => {
+      const next = new Set(current)
+      if (next.has(conversationId)) {
+        next.delete(conversationId)
+      } else {
+        next.add(conversationId)
+      }
+      return next
+    })
+  }
+
+  function cancelBatchMode() {
+    setBatchMode(false)
+    setSelectedConversationIds(new Set())
+  }
+
+  function armOrDeleteConversation(conversationId: number) {
+    if (batchMode) return
+    if (pendingDeleteId !== conversationId) {
+      setPendingDeleteId(conversationId)
+      return
+    }
+    void deleteConversationsByIds([conversationId])
+  }
+
+  function deleteBatchSelection() {
+    const ids = Array.from(selectedConversationIds)
+    if (ids.length === 0) return
+    const confirmed = window.confirm(
+      `确定删除选中的 ${ids.length} 场对话吗？\n\n这会同时清理消息和搜索索引，但不会删除你本地下载的导出文件。`,
+    )
+    if (confirmed) void deleteConversationsByIds(ids)
   }
 
   function expandAllVisibleMessages() {
@@ -324,7 +446,7 @@ function App() {
   }
 
   return (
-    <main className="workspace">
+    <main className="workspace" onClick={() => pendingDeleteId && setPendingDeleteId(null)}>
       <aside className="sidebar">
         <div>
           <p className="kicker">本地优先</p>
@@ -422,15 +544,15 @@ function App() {
         {task && (
           <section className="task-panel">
             <strong>
-              {sourceName(task.kind)} 导入{task.status === 'success' ? '完成' : task.status}
+              {sourceName(task.kind)} {task.status === 'deleted' ? '删除完成' : `导入${task.status === 'success' ? '完成' : task.status}`}
             </strong>
             <dl>
               <div>
-                <dt>新增</dt>
+                <dt>{task.status === 'deleted' ? '删除对话' : '新增'}</dt>
                 <dd>{task.imported_items}</dd>
               </div>
               <div>
-                <dt>跳过</dt>
+                <dt>{task.status === 'deleted' ? '删除消息' : '跳过'}</dt>
                 <dd>{task.skipped_items}</dd>
               </div>
             </dl>
@@ -453,13 +575,45 @@ function App() {
               {provider.name} 对话 <span>{filteredConversations.length}</span>
             </h2>
           </div>
-          <input
-            className="search-input"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={`搜索 ${provider.name} 消息内容`}
-            aria-label={`搜索 ${provider.name} 消息内容`}
-          />
+          <div className="list-tools">
+            <input
+              className="search-input"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={`搜索 ${provider.name} 消息内容`}
+              aria-label={`搜索 ${provider.name} 消息内容`}
+            />
+            {batchMode ? (
+              <div className="batch-actions">
+                <button
+                  className="danger-button"
+                  type="button"
+                  disabled={deletingConversations || selectedConversationIds.size === 0 || health !== 'ok'}
+                  onClick={deleteBatchSelection}
+                  title="删除选中的对话"
+                >
+                  <span aria-hidden="true">🗑</span>
+                  {deletingConversations ? '正在删除' : `删除 ${selectedConversationIds.size}`}
+                </button>
+                <button className="secondary-button compact" type="button" onClick={cancelBatchMode}>
+                  取消
+                </button>
+              </div>
+            ) : (
+              <button
+                className="danger-button"
+                type="button"
+                disabled={loadingList || filteredConversations.length === 0 || health !== 'ok'}
+                onClick={() => {
+                  setPendingDeleteId(null)
+                  setBatchMode(true)
+                }}
+              >
+                <span aria-hidden="true">🗑</span>
+                批量处理
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="list-scroll">
@@ -470,18 +624,21 @@ function App() {
               <EmptySearch providerName={provider.name} />
             ) : (
               filteredSearchResults.map((result) => (
-                <button
+                <ConversationRow
                   key={`${result.conversation_id}-${result.message_id}`}
-                  className={`conversation-row search-row ${result.conversation_id === selectedId ? 'selected' : ''}`}
-                  type="button"
-                  onClick={() => selectConversation(result.conversation_id)}
-                >
-                  <span className="row-title">{displayTitle(result.title)}</span>
-                  <span className="row-meta">
-                    {sourceName(result.source_kind)} / {roleName(result.role)}
-                  </span>
-                  <span className="row-snippet">{stripSnippetMarkup(result.snippet)}</span>
-                </button>
+                  conversationId={result.conversation_id}
+                  title={displayTitle(result.title)}
+                  meta={`${sourceName(result.source_kind)} / ${roleName(result.role)}`}
+                  snippet={stripSnippetMarkup(result.snippet)}
+                  selected={result.conversation_id === selectedId}
+                  batchMode={batchMode}
+                  batchSelected={selectedConversationIds.has(result.conversation_id)}
+                  pendingDelete={pendingDeleteId === result.conversation_id}
+                  deleting={deletingConversations}
+                  onOpen={() => selectConversation(result.conversation_id)}
+                  onTrash={() => armOrDeleteConversation(result.conversation_id)}
+                  onClearPending={() => setPendingDeleteId(null)}
+                />
               ))
             )
           ) : loadingList ? (
@@ -490,17 +647,20 @@ function App() {
             <EmptyList providerName={provider.name} />
           ) : (
             filteredConversations.map((conversation) => (
-              <button
+              <ConversationRow
                 key={conversation.id}
-                className={`conversation-row ${conversation.id === selectedId ? 'selected' : ''}`}
-                type="button"
-                onClick={() => selectConversation(conversation.id)}
-              >
-                <span className="row-title">{displayTitle(conversation.title)}</span>
-                <span className="row-meta">
-                  {conversation.message_count} 条消息 / {formatDate(conversation.updated_at ?? conversation.created_at)}
-                </span>
-              </button>
+                conversationId={conversation.id}
+                title={displayTitle(conversation.title)}
+                meta={`${conversation.message_count} 条消息 / ${formatDate(conversation.updated_at ?? conversation.created_at)}`}
+                selected={conversation.id === selectedId}
+                batchMode={batchMode}
+                batchSelected={selectedConversationIds.has(conversation.id)}
+                pendingDelete={pendingDeleteId === conversation.id}
+                deleting={deletingConversations}
+                onOpen={() => selectConversation(conversation.id)}
+                onTrash={() => armOrDeleteConversation(conversation.id)}
+                onClearPending={() => setPendingDeleteId(null)}
+              />
             ))
           )}
         </div>
@@ -576,6 +736,86 @@ function App() {
   )
 }
 
+function ConversationRow({
+  conversationId,
+  title,
+  meta,
+  snippet,
+  selected,
+  batchMode,
+  batchSelected,
+  pendingDelete,
+  deleting,
+  onOpen,
+  onTrash,
+  onClearPending,
+}: {
+  conversationId: number
+  title: string
+  meta: string
+  snippet?: string
+  selected: boolean
+  batchMode: boolean
+  batchSelected: boolean
+  pendingDelete: boolean
+  deleting: boolean
+  onOpen: () => void
+  onTrash: () => void
+  onClearPending: () => void
+}) {
+  return (
+    <article
+      className={[
+        'conversation-row',
+        snippet ? 'search-row' : '',
+        selected ? 'selected' : '',
+        batchMode ? 'batch-mode' : '',
+        batchSelected ? 'batch-selected' : '',
+        pendingDelete ? 'pending-delete' : '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
+      onClick={(event) => {
+        event.stopPropagation()
+        if (!pendingDelete) onClearPending()
+      }}
+    >
+      <button
+        className="conversation-open"
+        type="button"
+        onClick={() => {
+          onOpen()
+        }}
+        aria-pressed={batchMode ? batchSelected : selected}
+      >
+        {batchMode && (
+          <span className="select-check" aria-hidden="true">
+            {batchSelected ? '✓' : ''}
+          </span>
+        )}
+        <span className="row-title">{title}</span>
+        <span className="row-meta">{meta}</span>
+        {snippet && <span className="row-snippet">{snippet}</span>}
+      </button>
+      {!batchMode && (
+        <button
+          className={`row-trash-button ${pendingDelete ? 'armed' : ''}`}
+          type="button"
+          disabled={deleting}
+          onClick={(event) => {
+            event.stopPropagation()
+            onTrash()
+          }}
+          aria-label={pendingDelete ? `确认删除对话 ${conversationId}` : `选择删除对话 ${conversationId}`}
+          title={pendingDelete ? '再次点击删除' : '删除'}
+        >
+          🗑
+        </button>
+      )}
+    </article>
+  )
+}
+
 function MessageCard({
   message,
   expanded,
@@ -586,19 +826,31 @@ function MessageCard({
   onToggle: () => void
 }) {
   const cleanedContent = cleanAgentContent(message.content, { preserveLines: true })
-  const visibleContent = expanded ? cleanedContent : summarizeMessage(cleanedContent)
+  const summary = summarizeMessage(cleanedContent)
+  const canExpand = summary.truncated
+  const isExpanded = expanded || !canExpand
+  const visibleContent = isExpanded ? cleanedContent : summary.text
 
   return (
-    <article className={`message message-${normalizeRole(message.role)} ${expanded ? 'expanded' : 'collapsed'}`}>
-      <button className="message-head" type="button" onClick={onToggle} aria-expanded={expanded}>
-        <span>
-          <strong>{roleName(message.role)}</strong>
-          <small>{formatDate(message.created_at)}</small>
-        </span>
-        <span className="collapse-indicator">{expanded ? '收起' : '展开'}</span>
-      </button>
+    <article className={`message message-${normalizeRole(message.role)} ${isExpanded ? 'expanded' : 'collapsed'}`}>
+      {canExpand ? (
+        <button className="message-head" type="button" onClick={onToggle} aria-expanded={expanded}>
+          <span>
+            <strong>{roleName(message.role)}</strong>
+            <small>{formatDate(message.created_at)}</small>
+          </span>
+          <span className="collapse-indicator">{expanded ? '收起' : '展开'}</span>
+        </button>
+      ) : (
+        <div className="message-head static">
+          <span>
+            <strong>{roleName(message.role)}</strong>
+            <small>{formatDate(message.created_at)}</small>
+          </span>
+        </div>
+      )}
       <p>{visibleContent}</p>
-      {!expanded && (
+      {canExpand && !expanded && (
         <button className="inline-expand" type="button" onClick={onToggle}>
           展开全文
         </button>
@@ -671,7 +923,9 @@ function summarizeMessage(content: string) {
     .filter(Boolean)
   const firstLines = lines.slice(0, 3).join('\n')
   const summary = firstLines || content
-  return summary.length > 320 ? `${summary.slice(0, 320)}...` : summary
+  if (lines.length > 3) return { text: summary, truncated: true }
+  if (summary.length > 320) return { text: `${summary.slice(0, 320)}...`, truncated: true }
+  return { text: summary, truncated: false }
 }
 
 function displayTitle(title: string) {

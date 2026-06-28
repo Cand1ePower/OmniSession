@@ -9,8 +9,35 @@
     "electron": "cross-env VITE_DEV_SERVER_URL=http://localhost:5173 electron .",
     "dev:desktop": "concurrently -k \"npm run dev\" \"wait-on http://localhost:5173 && npm run electron\"",
     "build": "tsc -b && vite build",
+    "pack:win": "npm run build && electron-builder --win dir",
     "lint": "oxlint",
     "preview": "vite preview"
+  },
+  "build": {
+    "appId": "local.aimemory.desktop",
+    "productName": "AI Conversation Memory",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron-main.cjs",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../release-backend/aimem-backend",
+        "to": "backend",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        "dir"
+      ]
+    }
   },
   "dependencies": {
     "react": "^19.2.7",

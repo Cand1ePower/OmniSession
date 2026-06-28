@@ -22,7 +22,9 @@ dist/
 dist-electron/
 desktop/dist/
 desktop/dist-electron/
+desktop/release/
 desktop/.vite/
+release-backend/
 
 # Tooling and reports
 .playwright-cli/
@@ -32,3 +34,6 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+
+# Local project state notes
+docs/PROJECT_STATE.local.md
