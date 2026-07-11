@@ -1,46 +1,177 @@
 from __future__ import annotations
 
 import json
+import io
 import shutil
+import sqlite3
+import threading
+import zipfile
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from urllib.parse import quote
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, Response, UploadFile
 
 from app.config import settings
 from app.db.connection import get_connection, transaction
 from app.db.repository import (
+    assign_conversation_project,
+    analysis_queue_summary,
+    apply_conversation_rules,
+    bulk_update_analysis_job_status,
     create_import_task,
     create_or_get_source,
+    create_project,
+    count_conversations,
+    dashboard_summary,
+    debug_snapshot,
     delete_conversations,
+    enqueue_analysis_jobs,
+    enhanced_search,
+    embedding_index_status,
+    get_analysis_for_conversation,
+    get_app_preferences,
+    get_analysis_job,
     finish_import_task,
     get_conversation,
+    get_embedding_settings,
+    get_embedding_settings_private,
     get_import_task,
+    get_llm_settings,
+    get_llm_settings_private,
+    get_project_rules,
+    get_project_detail,
+    get_review_report,
+    get_tag_rules,
+    generate_review_report,
+    knowledge_markdown,
     insert_conversation,
+    list_analysis_jobs,
     list_conversations,
+    list_next_analysis_jobs,
+    list_knowledge_items,
     list_messages,
+    list_project_summaries,
+    list_prompt_versions,
+    list_review_reports,
+    list_todo_items,
+    get_prompt_version,
+    platform_statistics,
+    preview_mojibake_repair,
+    project_markdown,
+    repair_mojibake_metadata,
+    save_conversation_analysis,
+    save_app_preferences,
+    save_embedding_settings,
+    save_llm_settings,
+    save_project_rules,
+    save_tag_rules,
     search_messages,
+    semantic_search,
+    similar_conversations,
+    rebuild_embedding_index,
+    tag_statistics,
+    timeline_items,
+    todo_markdown,
+    conversation_markdown,
+    time_trend_statistics,
+    update_analysis_job_status,
+    update_conversation_analysis_fields,
+    update_conversation_fields,
+    update_todo_item,
 )
+from app.core.llm_provider import LLMProviderError, build_llm_provider
+from app.core.embedding_provider import EmbeddingProviderError, build_embedding_provider
+from app.core.normalize import normalize_conversation
 from app.importers.agent_logs import AgentLogImportError, parse_agent_logs
 from app.importers.chatgpt import ChatGPTImportError, parse_chatgpt_export
 from app.importers.vendor_files import VendorImportError, parse_vendor_export
 from app.models.schemas import (
     ConversationDetail,
+    ConversationAnalysis,
+    ConversationAnalysisUpdateRequest,
     ConversationListItem,
+    ConversationPage,
+    ConversationUpdateRequest,
+    DashboardResponse,
     DeleteConversationsRequest,
     DeleteConversationsResponse,
+    DebugSnapshot,
+    DataQualityRepairRequest,
+    DataQualityRepairResponse,
+    DataQualityReport,
+    EnhancedSearchResult,
+    EmbeddingIndexStatus,
+    EmbeddingSettings,
     HealthResponse,
+    LLMSettings,
+    AppSettings,
+    AppPreferences,
+    ConfigValidationResponse,
+    BackupInfo,
+    AnalysisEnqueueRequest,
+    AnalysisEnqueueResponse,
+    AnalysisBatchRunRequest,
+    AnalysisBatchRunResponse,
+    AnalysisJobItem,
+    AnalysisQueueControlRequest,
+    AnalysisQueueControlResponse,
+    AnalysisQueueSummary,
+    AnalysisRunResponse,
+    AnalysisWorkerStartRequest,
+    AnalysisWorkerStatus,
     ImportTaskResponse,
+    KnowledgeItem,
     MessageItem,
+    PlatformStat,
+    ProjectAssignRequest,
+    ProjectCreateRequest,
+    ProjectDetail,
+    ProjectSummary,
+    PromptVersionItem,
+    ReviewReportGenerateRequest,
+    ReviewReportItem,
+    ProjectRuleItem,
+    RuleApplyRequest,
+    RuleApplyResponse,
     SearchResult,
+    SemanticSearchResult,
+    TagStat,
+    TagRuleItem,
+    TimelineItem,
+    TimeTrendPoint,
+    TodoItem,
+    TodoUpdateRequest,
 )
 
 router = APIRouter()
+
+_worker_lock = threading.Lock()
+_worker_stop_event = threading.Event()
+_worker_thread: threading.Thread | None = None
+_worker_state = {
+    "batch_size": 1,
+    "interval_seconds": 2.0,
+    "started_at": None,
+    "stopped_at": None,
+    "last_run_at": None,
+    "processed_jobs": 0,
+    "failed_jobs": 0,
+    "last_error": "",
+}
 
 
 @router.get("/health", response_model=HealthResponse)
 def health() -> HealthResponse:
     return HealthResponse(status="ok", database=str(settings.database_path))
+
+
+@router.get("/debug/logs", response_model=DebugSnapshot)
+def debug_logs(limit: int = Query(default=30, ge=1, le=200)) -> DebugSnapshot:
+    with get_connection() as connection:
+        snapshot = debug_snapshot(connection, limit=limit)
+    return DebugSnapshot(database_path=str(settings.database_path), **snapshot)
 
 
 @router.post("/imports/chatgpt", response_model=ImportTaskResponse)
@@ -158,20 +289,28 @@ def _persist_parse_result(
         )
         imported = 0
         skipped = 0
+        errors = list(parse_result.errors)
+        tag_rules = get_tag_rules(connection)
+        project_rules = get_project_rules(connection)
         for conversation in parse_result.conversations:
-            if insert_conversation(connection, source_id=source_id, conversation=conversation):
+            try:
+                normalized = normalize_conversation(conversation, tag_rules=tag_rules, project_rules=project_rules)
+            except Exception as exc:  # noqa: BLE001 - one malformed conversation should not kill the import
+                errors.append(f"{conversation.source_conversation_id or conversation.title}: normalize failed: {exc}")
+                continue
+            if insert_conversation(connection, source_id=source_id, conversation=normalized):
                 imported += 1
             else:
                 skipped += 1
         finish_import_task(
             connection,
             task_id,
-            status="success",
-            total_items=len(parse_result.conversations) + len(parse_result.errors),
-            processed_items=len(parse_result.conversations) + len(parse_result.errors),
+            status="success" if not errors else "partial",
+            total_items=len(parse_result.conversations) + len(errors),
+            processed_items=len(parse_result.conversations) + len(errors),
             imported_items=imported,
             skipped_items=skipped,
-            error_message="\n".join(parse_result.errors) if parse_result.errors else None,
+            error_message="\n".join(errors) if errors else None,
             source_id=source_id,
         )
         return get_import_task(connection, task_id)
@@ -189,12 +328,848 @@ def get_task(task_id: int) -> ImportTaskResponse:
 @router.get("/conversations", response_model=list[ConversationListItem])
 def conversations(
     source: str | None = Query(default=None),
+    platform: str | None = Query(default=None),
+    tag: str | None = Query(default=None),
+    project: str | None = Query(default=None),
+    analysis_status: str | None = Query(default=None),
+    start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    sort: str = Query(default="activity_desc"),
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ) -> list[ConversationListItem]:
     with get_connection() as connection:
-        rows = list_conversations(connection, source_kind=source, limit=limit, offset=offset)
-    return [ConversationListItem(**dict(row)) for row in rows]
+        rows = list_conversations(
+            connection,
+            source_kind=source,
+            platform=platform,
+            tag=tag,
+            project=project,
+            analysis_status=analysis_status,
+            start_date=start_date,
+            end_date=end_date,
+            query=q,
+            sort=sort,
+            limit=limit,
+            offset=offset,
+        )
+    return [_conversation_list_item(row) for row in rows]
+
+
+@router.get("/conversations/page", response_model=ConversationPage)
+def conversations_page(
+    source: str | None = Query(default=None),
+    platform: str | None = Query(default=None),
+    tag: str | None = Query(default=None),
+    project: str | None = Query(default=None),
+    analysis_status: str | None = Query(default=None),
+    start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    sort: str = Query(default="activity_desc"),
+    limit: int = Query(default=80, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> ConversationPage:
+    with get_connection() as connection:
+        total = count_conversations(
+            connection,
+            source_kind=source,
+            platform=platform,
+            tag=tag,
+            project=project,
+            analysis_status=analysis_status,
+            start_date=start_date,
+            end_date=end_date,
+            query=q,
+        )
+        rows = list_conversations(
+            connection,
+            source_kind=source,
+            platform=platform,
+            tag=tag,
+            project=project,
+            analysis_status=analysis_status,
+            start_date=start_date,
+            end_date=end_date,
+            query=q,
+            sort=sort,
+            limit=limit,
+            offset=offset,
+        )
+    items = [_conversation_list_item(row) for row in rows]
+    return ConversationPage(items=items, total=total, limit=limit, offset=offset, has_more=offset + len(items) < total)
+
+
+@router.get("/dashboard", response_model=DashboardResponse)
+def dashboard() -> DashboardResponse:
+    with get_connection() as connection:
+        summary = dashboard_summary(connection)
+        platforms = platform_statistics(connection)
+        trend_7d = time_trend_statistics(connection, bucket="7d")
+        trend_30d = time_trend_statistics(connection, bucket="30d")
+        trend_12m = time_trend_statistics(connection, bucket="12m")
+    return DashboardResponse(
+        total_conversations=summary["total_conversations"],
+        total_messages=summary["total_messages"],
+        user_messages=summary["user_messages"],
+        assistant_messages=summary["assistant_messages"],
+        platform_count=summary["platform_count"],
+        earliest_conversation_at=summary["earliest_conversation_at"],
+        latest_conversation_at=summary["latest_conversation_at"],
+        latest_imported_at=summary["latest_imported_at"],
+        conversations_this_week=summary["conversations_this_week"] or 0,
+        conversations_this_month=summary["conversations_this_month"] or 0,
+        platforms=[PlatformStat(**dict(row)) for row in platforms],
+        trend_7d=[TimeTrendPoint(**dict(row)) for row in trend_7d],
+        trend_30d=[TimeTrendPoint(**dict(row)) for row in trend_30d],
+        trend_12m=[TimeTrendPoint(**dict(row)) for row in trend_12m],
+    )
+
+
+@router.get("/tags", response_model=list[TagStat])
+def tags() -> list[TagStat]:
+    with get_connection() as connection:
+        stats = tag_statistics(connection)
+    return [TagStat(**item) for item in stats]
+
+
+@router.get("/projects", response_model=list[ProjectSummary])
+def projects() -> list[ProjectSummary]:
+    with get_connection() as connection:
+        rows = list_project_summaries(connection)
+    return [ProjectSummary(**row) for row in rows]
+
+
+@router.post("/projects", response_model=ProjectSummary)
+def create_project_endpoint(payload: ProjectCreateRequest) -> ProjectSummary:
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Project name is required")
+    with transaction() as connection:
+        create_project(connection, name=name, summary=payload.summary, status=payload.status)
+        rows = list_project_summaries(connection)
+    project = next((row for row in rows if row["name"] == name), None)
+    if project is None:
+        raise HTTPException(status_code=500, detail="Project was not created")
+    return ProjectSummary(**project)
+
+
+@router.get("/projects/{project_name}", response_model=ProjectDetail)
+def project_detail(project_name: str) -> ProjectDetail:
+    with get_connection() as connection:
+        detail = get_project_detail(connection, name=project_name)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    conversations = [_conversation_list_item(row) for row in detail.pop("conversations")]
+    analyses = [_analysis_row_to_dict(row) for row in detail.pop("analyses")]
+    return ProjectDetail(**detail, conversations=conversations, analyses=analyses)
+
+
+@router.patch("/conversations/{conversation_id}/project", response_model=ConversationDetail)
+def assign_project(conversation_id: int, payload: ProjectAssignRequest) -> ConversationDetail:
+    with transaction() as connection:
+        changed = assign_conversation_project(connection, conversation_id=conversation_id, project=payload.project.strip())
+    if not changed:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return conversation_detail(conversation_id)
+
+
+@router.patch("/conversations/{conversation_id}", response_model=ConversationDetail)
+def update_conversation(conversation_id: int, payload: ConversationUpdateRequest) -> ConversationDetail:
+    with transaction() as connection:
+        changed = update_conversation_fields(
+            connection,
+            conversation_id=conversation_id,
+            title=payload.title,
+            summary=payload.summary,
+            tags=payload.tags,
+            project=payload.project,
+        )
+    if not changed:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return conversation_detail(conversation_id)
+
+
+@router.post("/analysis/enqueue", response_model=AnalysisEnqueueResponse)
+def enqueue_analysis(payload: AnalysisEnqueueRequest) -> AnalysisEnqueueResponse:
+    with transaction() as connection:
+        conversation_ids = payload.conversation_ids
+        if payload.all_pending:
+            rows = list_conversations(connection, analysis_status="pending", limit=500)
+            conversation_ids = [int(row["id"]) for row in rows]
+        created, skipped = enqueue_analysis_jobs(
+            connection,
+            conversation_ids=conversation_ids,
+            model_name=payload.model_name,
+            prompt_version=payload.prompt_version,
+        )
+    return AnalysisEnqueueResponse(created_jobs=created, skipped_items=skipped)
+
+
+@router.get("/analysis/jobs", response_model=list[AnalysisJobItem])
+def analysis_jobs(
+    status: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> list[AnalysisJobItem]:
+    with get_connection() as connection:
+        rows = list_analysis_jobs(connection, status=status, limit=limit)
+    return [_analysis_job_item(row) for row in rows]
+
+
+@router.get("/analysis-queue", response_model=AnalysisQueueSummary)
+def analysis_queue() -> AnalysisQueueSummary:
+    with get_connection() as connection:
+        summary = analysis_queue_summary(connection)
+    return AnalysisQueueSummary(**summary)
+
+
+@router.post("/analysis/jobs/{job_id}/status", response_model=AnalysisJobItem)
+def set_analysis_job_status(
+    job_id: int,
+    status: str = Query(pattern="^(pending|analyzing|completed|failed|skipped|paused)$"),
+    error_message: str | None = Query(default=None),
+) -> AnalysisJobItem:
+    with transaction() as connection:
+        changed = update_analysis_job_status(connection, job_id=job_id, status=status, error_message=error_message)
+        row = next((item for item in list_analysis_jobs(connection, limit=500) if int(item["id"]) == job_id), None)
+    if not changed or row is None:
+        raise HTTPException(status_code=404, detail="Analysis job not found")
+    return _analysis_job_item(row)
+
+
+@router.post("/analysis/jobs/{job_id}/run", response_model=AnalysisRunResponse)
+def run_analysis_job(job_id: int) -> AnalysisRunResponse:
+    return _run_analysis_job(job_id)
+
+
+@router.post("/analysis-queue/run", response_model=AnalysisBatchRunResponse)
+def run_analysis_batch(payload: AnalysisBatchRunRequest) -> AnalysisBatchRunResponse:
+    limit = max(1, min(payload.limit, 50))
+    with get_connection() as connection:
+        pending_jobs = list_next_analysis_jobs(connection, status="pending", limit=limit)
+
+    results: list[AnalysisJobItem] = []
+    completed = 0
+    failed = 0
+    skipped = 0
+    for row in pending_jobs:
+        job_id = int(row["id"])
+        try:
+            result = _run_analysis_job(job_id)
+            results.append(result.job)
+            completed += 1
+        except HTTPException:
+            failed += 1
+            with get_connection() as connection:
+                refreshed = get_analysis_job(connection, job_id=job_id)
+            if refreshed is not None:
+                results.append(_analysis_job_item(refreshed))
+        except Exception as exc:  # noqa: BLE001 - keep batch moving and record the failed job
+            failed += 1
+            with transaction() as connection:
+                update_analysis_job_status(connection, job_id=job_id, status="failed", error_message=str(exc))
+                refreshed = get_analysis_job(connection, job_id=job_id)
+            if refreshed is not None:
+                results.append(_analysis_job_item(refreshed))
+
+    skipped = max(0, limit - len(pending_jobs))
+    with get_connection() as connection:
+        summary = analysis_queue_summary(connection)
+    return AnalysisBatchRunResponse(
+        attempted_jobs=len(pending_jobs),
+        completed_jobs=completed,
+        failed_jobs=failed,
+        skipped_jobs=skipped,
+        queue=AnalysisQueueSummary(**summary),
+        results=results,
+    )
+
+
+@router.post("/analysis-queue/control", response_model=AnalysisQueueControlResponse)
+def control_analysis_queue(payload: AnalysisQueueControlRequest) -> AnalysisQueueControlResponse:
+    action = payload.action
+    with transaction() as connection:
+        if action == "pause_pending":
+            changed = bulk_update_analysis_job_status(
+                connection,
+                from_status="pending",
+                to_status="paused",
+                error_message="Paused by user",
+            )
+        elif action == "resume_paused":
+            changed = bulk_update_analysis_job_status(connection, from_status="paused", to_status="pending")
+        elif action == "retry_failed":
+            changed = bulk_update_analysis_job_status(connection, from_status="failed", to_status="pending")
+        elif action == "skip_pending":
+            changed = bulk_update_analysis_job_status(
+                connection,
+                from_status="pending",
+                to_status="skipped",
+                error_message="Skipped by user",
+            )
+        else:
+            raise HTTPException(status_code=400, detail="Unsupported queue action")
+        summary = analysis_queue_summary(connection)
+    return AnalysisQueueControlResponse(action=action, changed_jobs=changed, queue=AnalysisQueueSummary(**summary))
+
+
+@router.get("/analysis-queue/worker", response_model=AnalysisWorkerStatus)
+def analysis_worker_status() -> AnalysisWorkerStatus:
+    return _analysis_worker_status()
+
+
+@router.post("/analysis-queue/worker/start", response_model=AnalysisWorkerStatus)
+def start_analysis_worker(payload: AnalysisWorkerStartRequest) -> AnalysisWorkerStatus:
+    global _worker_thread
+    if payload.batch_size is None:
+        with get_connection() as connection:
+            configured_batch_size = int(get_app_preferences(connection)["analysis_concurrency"])
+    else:
+        configured_batch_size = payload.batch_size
+    batch_size = max(1, min(configured_batch_size, 10))
+    interval_seconds = max(0.5, min(payload.interval_seconds, 30.0))
+    with _worker_lock:
+        if _worker_thread is not None and _worker_thread.is_alive():
+            _worker_state["batch_size"] = batch_size
+            _worker_state["interval_seconds"] = interval_seconds
+            return _analysis_worker_status_locked()
+        _worker_stop_event.clear()
+        _worker_state.update(
+            {
+                "batch_size": batch_size,
+                "interval_seconds": interval_seconds,
+                "started_at": datetime.now(UTC).isoformat(),
+                "stopped_at": None,
+                "last_error": "",
+            }
+        )
+        _worker_thread = threading.Thread(target=_analysis_worker_loop, daemon=True, name="analysis-worker")
+        _worker_thread.start()
+        return _analysis_worker_status_locked()
+
+
+@router.post("/analysis-queue/worker/stop", response_model=AnalysisWorkerStatus)
+def stop_analysis_worker() -> AnalysisWorkerStatus:
+    global _worker_thread
+    with _worker_lock:
+        thread = _worker_thread
+        _worker_stop_event.set()
+    if thread is not None and thread.is_alive():
+        thread.join(timeout=3)
+    with _worker_lock:
+        if _worker_thread is thread:
+            _worker_thread = None
+        _worker_state["stopped_at"] = datetime.now(UTC).isoformat()
+        return _analysis_worker_status_locked()
+
+
+def _run_analysis_job(job_id: int) -> AnalysisRunResponse:
+    with transaction() as connection:
+        job = get_analysis_job(connection, job_id=job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Analysis job not found")
+        if job["status"] == "paused":
+            raise HTTPException(status_code=409, detail="Analysis job is paused")
+        conversation = get_conversation(connection, int(job["conversation_id"]))
+        if conversation is None:
+            update_analysis_job_status(connection, job_id=job_id, status="failed", error_message="Conversation not found")
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        prompt = get_prompt_version(connection, name=job["prompt_version"])
+        if prompt is None:
+            update_analysis_job_status(connection, job_id=job_id, status="failed", error_message="Prompt version not found")
+            raise HTTPException(status_code=404, detail="Prompt version not found")
+        messages = list_messages(connection, int(job["conversation_id"]))
+        llm_value = get_llm_settings_private(connection)
+        if job["model_name"]:
+            llm_value["model"] = job["model_name"]
+        update_analysis_job_status(connection, job_id=job_id, status="analyzing")
+
+    prompt_schema = _json_object(prompt["schema_json"] or "{}")
+    provider = build_llm_provider(llm_value)
+    try:
+        result = provider.generate_json(
+            _conversation_analysis_prompt(prompt["prompt_text"], conversation, messages),
+            prompt_schema,
+        )
+    except LLMProviderError as exc:
+        with transaction() as connection:
+            update_analysis_job_status(connection, job_id=job_id, status="failed", error_message=str(exc))
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    with transaction() as connection:
+        analysis = save_conversation_analysis(
+            connection,
+            conversation_id=int(job["conversation_id"]),
+            analysis=result.output,
+            model_name=result.model_name,
+            prompt_version=job["prompt_version"],
+            token_usage=result.token_usage,
+        )
+        update_analysis_job_status(connection, job_id=job_id, status="completed", token_usage=result.token_usage)
+        updated_job = get_analysis_job(connection, job_id=job_id)
+        if updated_job is None:
+            raise HTTPException(status_code=404, detail="Analysis job not found")
+    return AnalysisRunResponse(job=_analysis_job_item(updated_job), analysis=_analysis_response(analysis))
+
+
+def _analysis_worker_loop() -> None:
+    while not _worker_stop_event.is_set():
+        with _worker_lock:
+            batch_size = int(_worker_state["batch_size"])
+            interval_seconds = float(_worker_state["interval_seconds"])
+        try:
+            with get_connection() as connection:
+                pending_jobs = list_next_analysis_jobs(connection, status="pending", limit=batch_size)
+            if not pending_jobs:
+                _worker_stop_event.wait(interval_seconds)
+                continue
+            for row in pending_jobs:
+                if _worker_stop_event.is_set():
+                    break
+                try:
+                    _run_analysis_job(int(row["id"]))
+                    with _worker_lock:
+                        _worker_state["processed_jobs"] = int(_worker_state["processed_jobs"]) + 1
+                        _worker_state["last_run_at"] = datetime.now(UTC).isoformat()
+                        _worker_state["last_error"] = ""
+                except Exception as exc:  # noqa: BLE001 - background loop must keep consuming later jobs
+                    with _worker_lock:
+                        _worker_state["failed_jobs"] = int(_worker_state["failed_jobs"]) + 1
+                        _worker_state["last_run_at"] = datetime.now(UTC).isoformat()
+                        _worker_state["last_error"] = str(exc)
+        except Exception as exc:  # noqa: BLE001 - preserve worker health in status
+            with _worker_lock:
+                _worker_state["failed_jobs"] = int(_worker_state["failed_jobs"]) + 1
+                _worker_state["last_error"] = str(exc)
+            _worker_stop_event.wait(interval_seconds)
+
+    with _worker_lock:
+        _worker_state["stopped_at"] = datetime.now(UTC).isoformat()
+
+
+def _analysis_worker_status() -> AnalysisWorkerStatus:
+    with _worker_lock:
+        return _analysis_worker_status_locked()
+
+
+def _analysis_worker_status_locked() -> AnalysisWorkerStatus:
+    running = _worker_thread is not None and _worker_thread.is_alive()
+    with get_connection() as connection:
+        summary = analysis_queue_summary(connection)
+    return AnalysisWorkerStatus(
+        running=running,
+        batch_size=int(_worker_state["batch_size"]),
+        interval_seconds=float(_worker_state["interval_seconds"]),
+        started_at=_worker_state["started_at"],
+        stopped_at=_worker_state["stopped_at"],
+        last_run_at=_worker_state["last_run_at"],
+        processed_jobs=int(_worker_state["processed_jobs"]),
+        failed_jobs=int(_worker_state["failed_jobs"]),
+        last_error=str(_worker_state["last_error"] or ""),
+        queue=AnalysisQueueSummary(**summary),
+    )
+
+
+@router.get("/analysis/{conversation_id}", response_model=ConversationAnalysis | None)
+def conversation_analysis(conversation_id: int) -> ConversationAnalysis | None:
+    with get_connection() as connection:
+        row = get_analysis_for_conversation(connection, conversation_id=conversation_id)
+    return _analysis_response(row) if row is not None else None
+
+
+@router.patch("/analysis/{conversation_id}", response_model=ConversationAnalysis)
+def update_analysis(conversation_id: int, payload: ConversationAnalysisUpdateRequest) -> ConversationAnalysis:
+    with transaction() as connection:
+        row = update_conversation_analysis_fields(
+            connection,
+            conversation_id=conversation_id,
+            summary=payload.summary,
+            tags=payload.tags,
+            project_suggestion=payload.project_suggestion,
+            key_points=payload.key_points,
+            decisions=payload.decisions,
+            todo_items=payload.todo_items,
+            reusable_knowledge=payload.reusable_knowledge,
+            risk_notes=payload.risk_notes,
+        )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Conversation analysis not found")
+    return _analysis_response(row)
+
+
+@router.get("/todos", response_model=list[TodoItem])
+def todos(
+    project: str | None = Query(default=None),
+    platform: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=1000),
+) -> list[TodoItem]:
+    with get_connection() as connection:
+        items = list_todo_items(connection, project=project, platform=platform, status=status, query=q, limit=limit)
+    return [TodoItem(**item) for item in items]
+
+
+@router.patch("/todos/{todo_id:path}", response_model=TodoItem)
+def update_todo(todo_id: str, payload: TodoUpdateRequest) -> TodoItem:
+    with transaction() as connection:
+        item = update_todo_item(connection, todo_id=todo_id, content=payload.content, status=payload.status)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Todo item not found")
+    return TodoItem(**item)
+
+
+@router.get("/knowledge", response_model=list[KnowledgeItem])
+def knowledge(
+    project: str | None = Query(default=None),
+    platform: str | None = Query(default=None),
+    tag: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=1000),
+) -> list[KnowledgeItem]:
+    with get_connection() as connection:
+        items = list_knowledge_items(connection, project=project, platform=platform, tag=tag, query=q, limit=limit)
+    return [KnowledgeItem(**item) for item in items]
+
+
+@router.get("/timeline", response_model=list[TimelineItem])
+def timeline(
+    grain: str = Query(default="day", pattern="^(day|week|month)$"),
+    limit: int = Query(default=90, ge=1, le=365),
+) -> list[TimelineItem]:
+    with get_connection() as connection:
+        items = timeline_items(connection, grain=grain, limit=limit)
+    return [TimelineItem(**item) for item in items]
+
+
+@router.get("/reports", response_model=list[ReviewReportItem])
+def reports(
+    report_type: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> list[ReviewReportItem]:
+    with get_connection() as connection:
+        rows = list_review_reports(connection, report_type=report_type, limit=limit)
+    return [_review_report_item(row) for row in rows]
+
+
+@router.post("/reports/generate", response_model=ReviewReportItem)
+def generate_report(payload: ReviewReportGenerateRequest) -> ReviewReportItem:
+    if payload.report_type not in {"daily", "weekly", "monthly"}:
+        raise HTTPException(status_code=400, detail="report_type must be daily, weekly, or monthly")
+    with transaction() as connection:
+        row = generate_review_report(
+            connection,
+            report_type=payload.report_type,
+            period_start=payload.period_start,
+            period_end=payload.period_end,
+        )
+    return _review_report_item(row)
+
+
+@router.get("/reports/{report_id}/markdown")
+def report_markdown(report_id: int) -> Response:
+    with get_connection() as connection:
+        row = get_review_report(connection, report_id=report_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Report not found")
+    filename = f"{row['report_type']}-{row['period_start']}-{row['period_end']}.md"
+    return Response(
+        content=row["markdown"],
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/prompts", response_model=list[PromptVersionItem])
+def prompts() -> list[PromptVersionItem]:
+    with get_connection() as connection:
+        rows = list_prompt_versions(connection)
+    return [
+        PromptVersionItem(
+            name=row["name"],
+            prompt_text=row["prompt_text"],
+            prompt_schema=json.loads(row["schema_json"] or "{}"),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+        for row in rows
+    ]
+
+
+@router.get("/data-quality/mojibake", response_model=DataQualityReport)
+def mojibake_preview(limit: int = Query(default=50, ge=1, le=200)) -> DataQualityReport:
+    with get_connection() as connection:
+        report = preview_mojibake_repair(connection, sample_limit=limit)
+    return DataQualityReport(**report)
+
+
+@router.post("/data-quality/mojibake/repair", response_model=DataQualityRepairResponse)
+def mojibake_repair(payload: DataQualityRepairRequest) -> DataQualityRepairResponse:
+    with transaction() as connection:
+        result = repair_mojibake_metadata(connection, limit=payload.limit, dry_run=payload.dry_run)
+    return DataQualityRepairResponse(**result)
+
+
+@router.get("/settings/llm", response_model=LLMSettings)
+def read_llm_settings() -> LLMSettings:
+    with get_connection() as connection:
+        value = get_llm_settings(connection)
+    return LLMSettings(**value)
+
+
+@router.put("/settings/llm", response_model=LLMSettings)
+def write_llm_settings(payload: LLMSettings) -> LLMSettings:
+    with transaction() as connection:
+        value = save_llm_settings(connection, value=payload.model_dump(exclude_none=True))
+    return LLMSettings(**value)
+
+
+@router.post("/settings/llm/validate", response_model=ConfigValidationResponse)
+def validate_llm_settings() -> ConfigValidationResponse:
+    with get_connection() as connection:
+        value = get_llm_settings_private(connection)
+    provider = build_llm_provider(value)
+    try:
+        provider.validate_config()
+    except LLMProviderError as exc:
+        return ConfigValidationResponse(ok=False, provider=provider.name, model=provider.model, message=str(exc))
+    return ConfigValidationResponse(ok=True, provider=provider.name, model=provider.model, message="LLM config is complete")
+
+
+@router.get("/settings/embedding", response_model=EmbeddingSettings)
+def read_embedding_settings() -> EmbeddingSettings:
+    with get_connection() as connection:
+        value = get_embedding_settings(connection)
+    return EmbeddingSettings(**value)
+
+
+@router.put("/settings/embedding", response_model=EmbeddingSettings)
+def write_embedding_settings(payload: EmbeddingSettings) -> EmbeddingSettings:
+    with transaction() as connection:
+        value = save_embedding_settings(connection, value=payload.model_dump(exclude_none=True))
+    return EmbeddingSettings(**value)
+
+
+@router.post("/settings/embedding/validate", response_model=ConfigValidationResponse)
+def validate_embedding_settings() -> ConfigValidationResponse:
+    with get_connection() as connection:
+        value = get_embedding_settings_private(connection)
+    provider = build_embedding_provider(value)
+    try:
+        provider.validate_config()
+    except EmbeddingProviderError as exc:
+        return ConfigValidationResponse(ok=False, provider=provider.name, model=provider.model, message=str(exc))
+    return ConfigValidationResponse(ok=True, provider=provider.name, model=provider.model, message="Embedding config is complete")
+
+
+@router.get("/settings/tag-rules", response_model=list[TagRuleItem])
+def read_tag_rules() -> list[TagRuleItem]:
+    with get_connection() as connection:
+        rules = get_tag_rules(connection)
+    return [TagRuleItem(**rule) for rule in rules]
+
+
+@router.put("/settings/tag-rules", response_model=list[TagRuleItem])
+def write_tag_rules(payload: list[TagRuleItem]) -> list[TagRuleItem]:
+    with transaction() as connection:
+        rules = save_tag_rules(connection, rules=[item.model_dump() for item in payload])
+    return [TagRuleItem(**rule) for rule in rules]
+
+
+@router.get("/settings/project-rules", response_model=list[ProjectRuleItem])
+def read_project_rules() -> list[ProjectRuleItem]:
+    with get_connection() as connection:
+        rules = get_project_rules(connection)
+    return [ProjectRuleItem(**rule) for rule in rules]
+
+
+@router.put("/settings/project-rules", response_model=list[ProjectRuleItem])
+def write_project_rules(payload: list[ProjectRuleItem]) -> list[ProjectRuleItem]:
+    with transaction() as connection:
+        rules = save_project_rules(connection, rules=[item.model_dump() for item in payload])
+    return [ProjectRuleItem(**rule) for rule in rules]
+
+
+@router.post("/settings/rules/apply", response_model=RuleApplyResponse)
+def apply_saved_rules(payload: RuleApplyRequest) -> RuleApplyResponse:
+    with transaction() as connection:
+        result = apply_conversation_rules(
+            connection,
+            limit=payload.limit,
+            overwrite_tags=payload.overwrite_tags,
+            overwrite_project=payload.overwrite_project,
+        )
+    return RuleApplyResponse(**result)
+
+
+@router.get("/settings/app", response_model=AppSettings)
+def read_app_settings() -> AppSettings:
+    with get_connection() as connection:
+        llm = LLMSettings(**get_llm_settings(connection))
+        embedding = EmbeddingSettings(**get_embedding_settings(connection))
+        preferences = AppPreferences(**get_app_preferences(connection))
+    return AppSettings(
+        database_path=str(settings.database_path),
+        cors_origins=settings.cors_origins,
+        cors_origin_regex=settings.cors_origin_regex,
+        llm=llm,
+        embedding=embedding,
+        embedding_provider=embedding.provider,
+        embedding_model=embedding.model,
+        analysis_concurrency=preferences.analysis_concurrency,
+        privacy_local_first=preferences.privacy_local_first,
+        backup_reminder_enabled=preferences.backup_reminder_enabled,
+    )
+
+
+@router.get("/settings/app/preferences", response_model=AppPreferences)
+def read_app_preferences() -> AppPreferences:
+    with get_connection() as connection:
+        value = get_app_preferences(connection)
+    return AppPreferences(**value)
+
+
+@router.put("/settings/app/preferences", response_model=AppPreferences)
+def write_app_preferences(payload: AppPreferences) -> AppPreferences:
+    with transaction() as connection:
+        value = save_app_preferences(connection, value=payload.model_dump())
+    return AppPreferences(**value)
+
+
+@router.get("/backup/info", response_model=BackupInfo)
+def backup_info() -> BackupInfo:
+    path = settings.database_path
+    latest_backup_at = None
+    if path.exists():
+        with get_connection() as connection:
+            prefs_row = connection.execute("SELECT updated_at FROM app_settings WHERE key = 'latest_backup'").fetchone()
+        if prefs_row is not None:
+            latest_backup_at = prefs_row["updated_at"]
+    return BackupInfo(
+        database_path=str(path),
+        database_exists=path.exists(),
+        database_size_bytes=path.stat().st_size if path.exists() else 0,
+        latest_backup_at=latest_backup_at,
+    )
+
+
+@router.get("/backup/export")
+def export_backup() -> Response:
+    database_path = settings.database_path
+    if not database_path.exists():
+        raise HTTPException(status_code=404, detail="Database file not found")
+    buffer = io.BytesIO()
+    with get_connection() as connection:
+        connection.execute("PRAGMA wal_checkpoint(FULL)")
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.write(database_path, "conversations.sqlite3")
+        with get_connection() as connection:
+            metadata = {
+                "app": settings.app_name,
+                "database_path": str(database_path),
+                "llm": get_llm_settings(connection),
+                "embedding": get_embedding_settings(connection),
+                "preferences": get_app_preferences(connection),
+            }
+        archive.writestr("metadata.json", json.dumps(metadata, ensure_ascii=False, indent=2))
+    with transaction() as connection:
+        connection.execute(
+            """
+            INSERT INTO app_settings(key, value_json, updated_at)
+            VALUES ('latest_backup', '{}', CURRENT_TIMESTAMP)
+            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = CURRENT_TIMESTAMP
+            """
+        )
+    filename = "ai-memory-backup.zip"
+    return Response(
+        content=buffer.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post("/backup/restore", response_model=BackupInfo)
+async def restore_backup(file: UploadFile = File(...)) -> BackupInfo:
+    content = await file.read()
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            if "conversations.sqlite3" not in archive.namelist():
+                raise HTTPException(status_code=400, detail="Backup missing conversations.sqlite3")
+            database_bytes = archive.read("conversations.sqlite3")
+    except zipfile.BadZipFile as exc:
+        raise HTTPException(status_code=400, detail="Invalid backup zip") from exc
+    target = settings.database_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(delete=False, suffix=".sqlite3", dir=target.parent) as tmp:
+        tmp.write(database_bytes)
+        tmp_path = Path(tmp.name)
+    source = sqlite3.connect(tmp_path)
+    destination = sqlite3.connect(target)
+    try:
+        source.backup(destination)
+        destination.commit()
+        destination.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    finally:
+        source.close()
+        destination.close()
+    tmp_path.unlink(missing_ok=True)
+    for suffix in ("-wal", "-shm"):
+        try:
+            target.with_name(f"{target.name}{suffix}").unlink(missing_ok=True)
+        except PermissionError:
+            pass
+    return backup_info()
+
+
+@router.get("/exports/conversations/{conversation_id}/markdown")
+def export_conversation_markdown(conversation_id: int) -> Response:
+    with get_connection() as connection:
+        markdown = conversation_markdown(connection, conversation_id=conversation_id)
+    if markdown is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return Response(
+        content=markdown,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="conversation-{conversation_id}.md"'},
+    )
+
+
+@router.get("/exports/todos/markdown")
+def export_todos_markdown() -> Response:
+    with get_connection() as connection:
+        markdown = todo_markdown(connection)
+    return Response(
+        content=markdown,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="todos.md"'},
+    )
+
+
+@router.get("/exports/knowledge/markdown")
+def export_knowledge_markdown() -> Response:
+    with get_connection() as connection:
+        markdown = knowledge_markdown(connection)
+    return Response(
+        content=markdown,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="knowledge.md"'},
+    )
+
+
+@router.get("/exports/projects/{project_name:path}/markdown")
+def export_project_markdown(project_name: str) -> Response:
+    with get_connection() as connection:
+        markdown = project_markdown(connection, name=project_name)
+    if markdown is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    filename = project_name.replace("/", "_").replace("\\", "_").strip() or "project"
+    encoded_filename = quote(f"project-{filename}.md")
+    return Response(
+        content=markdown,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename=\"project.md\"; filename*=UTF-8''{encoded_filename}"},
+    )
 
 
 @router.post("/conversations/delete", response_model=DeleteConversationsResponse)
@@ -214,6 +1189,7 @@ def conversation_detail(conversation_id: int) -> ConversationDetail:
         if row is None:
             raise HTTPException(status_code=404, detail="Conversation not found")
         message_rows = list_messages(connection, conversation_id)
+        analysis_row = get_analysis_for_conversation(connection, conversation_id=conversation_id)
 
     return ConversationDetail(
         id=row["id"],
@@ -223,7 +1199,23 @@ def conversation_detail(conversation_id: int) -> ConversationDetail:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         message_count=row["message_count"],
+        platform=row["platform"],
+        source_type=row["source_type"],
+        original_title=row["original_title"],
+        imported_at=row["imported_at"],
+        user_message_count=row["user_message_count"],
+        assistant_message_count=row["assistant_message_count"],
+        raw_content=row["raw_content"],
+        clean_content=row["clean_content"],
+        tags=json.loads(row["tags_json"] or "[]"),
+        project=row["project"],
+        summary=row["summary"],
+        analysis_status=row["analysis_status"],
+        analysis_error=row["analysis_error"],
+        import_status=row["import_status"],
+        import_error=row["import_error"],
         metadata=json.loads(row["metadata_json"] or "{}"),
+        analysis=_analysis_response(analysis_row) if analysis_row is not None else None,
         messages=[
             MessageItem(
                 id=message["id"],
@@ -264,6 +1256,106 @@ def search(
     return [SearchResult(**dict(row)) for row in rows]
 
 
+@router.get("/search/enhanced", response_model=list[EnhancedSearchResult])
+def search_enhanced(
+    q: str = Query(min_length=1),
+    platform: str | None = Query(default=None),
+    tag: str | None = Query(default=None),
+    project: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> list[EnhancedSearchResult]:
+    with get_connection() as connection:
+        rows = enhanced_search(connection, query=q, platform=platform, tag=tag, project=project, limit=limit)
+    return [EnhancedSearchResult(**row) for row in rows]
+
+
+@router.get("/semantic/index", response_model=EmbeddingIndexStatus)
+def semantic_index_status() -> EmbeddingIndexStatus:
+    with get_connection() as connection:
+        status = embedding_index_status(connection)
+    return EmbeddingIndexStatus(**status)
+
+
+@router.post("/semantic/index/rebuild", response_model=EmbeddingIndexStatus)
+def semantic_index_rebuild(
+    limit: int = Query(default=1000, ge=1, le=20000),
+    force: bool = Query(default=False),
+) -> EmbeddingIndexStatus:
+    try:
+        with transaction() as connection:
+            status = rebuild_embedding_index(connection, limit=limit, force=force)
+    except EmbeddingProviderError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return EmbeddingIndexStatus(**status)
+
+
+@router.get("/semantic/search", response_model=list[SemanticSearchResult])
+def semantic_search_endpoint(
+    q: str = Query(min_length=1),
+    platform: str | None = Query(default=None),
+    tag: str | None = Query(default=None),
+    project: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> list[SemanticSearchResult]:
+    try:
+        with get_connection() as connection:
+            rows = semantic_search(connection, query=q, platform=platform, tag=tag, project=project, limit=limit)
+    except EmbeddingProviderError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return [SemanticSearchResult(**row) for row in rows]
+
+
+@router.get("/semantic/similar/{conversation_id}", response_model=list[SemanticSearchResult])
+def semantic_similar(conversation_id: int, limit: int = Query(default=8, ge=1, le=50)) -> list[SemanticSearchResult]:
+    try:
+        with get_connection() as connection:
+            rows = similar_conversations(connection, conversation_id=conversation_id, limit=limit)
+    except EmbeddingProviderError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return [SemanticSearchResult(**row) for row in rows]
+
+
+def _conversation_analysis_prompt(prompt_text: str, conversation, messages) -> str:
+    metadata = {
+        "conversation_id": conversation["id"],
+        "platform": conversation["platform"],
+        "source_type": conversation["source_type"],
+        "title": conversation["title"],
+        "original_title": conversation["original_title"],
+        "created_at": conversation["created_at"],
+        "updated_at": conversation["updated_at"],
+        "message_count": conversation["message_count"],
+        "tags": _json_object(conversation["tags_json"] or "[]"),
+        "project": conversation["project"],
+        "current_summary": conversation["summary"],
+    }
+    transcript_parts = []
+    for message in messages:
+        content = str(message["content"] or "")
+        if len(content) > 4000:
+            content = f"{content[:4000]}\n[truncated]"
+        transcript_parts.append(f"[{message['ordinal']}] {message['role']}: {content}")
+    transcript = "\n\n".join(transcript_parts)
+    if len(transcript) > 60000:
+        transcript = f"{transcript[:60000]}\n[conversation truncated]"
+    return (
+        f"{prompt_text}\n\n"
+        "Conversation metadata JSON:\n"
+        f"{json.dumps(metadata, ensure_ascii=False)}\n\n"
+        "Original conversation transcript:\n"
+        f"{transcript}\n\n"
+        "Return one JSON object with keys: generated_title, summary, topics, tags, "
+        "project_suggestion, intent, key_points, decisions, todo_items, reusable_knowledge, risk_notes."
+    )
+
+
+def _json_object(value: str):
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError:
+        return {}
+    return parsed
+
 def _task_response(row) -> ImportTaskResponse:
     return ImportTaskResponse(
         id=row["id"],
@@ -275,3 +1367,67 @@ def _task_response(row) -> ImportTaskResponse:
         skipped_items=row["skipped_items"],
         error_message=row["error_message"],
     )
+
+
+def _conversation_list_item(row) -> ConversationListItem:
+    data = dict(row)
+    data["tags"] = json.loads(data.pop("tags_json") or "[]")
+    return ConversationListItem(**data)
+
+
+def _analysis_job_item(row) -> AnalysisJobItem:
+    data = dict(row)
+    data["token_usage"] = json.loads(data.pop("token_usage_json") or "{}")
+    return AnalysisJobItem(**data)
+
+
+def _analysis_row_to_dict(row) -> dict:
+    data = dict(row)
+    for source_key, target_key in (
+        ("topics_json", "topics"),
+        ("tags_json", "tags"),
+        ("key_points_json", "key_points"),
+        ("decisions_json", "decisions"),
+        ("todo_items_json", "todo_items"),
+        ("reusable_knowledge_json", "reusable_knowledge"),
+        ("risk_notes_json", "risk_notes"),
+    ):
+        items = json.loads(data.pop(source_key) or "[]")
+        if source_key == "todo_items_json":
+            items = [_text_item(item) for item in items]
+        data[target_key] = items
+    data["token_usage"] = json.loads(data.pop("token_usage_json") or "{}")
+    data.pop("output_json", None)
+    data.pop("id", None)
+    return data
+
+
+def _review_report_item(row) -> ReviewReportItem:
+    return ReviewReportItem(
+        id=row["id"],
+        report_type=row["report_type"],
+        period_start=row["period_start"],
+        period_end=row["period_end"],
+        title=row["title"],
+        markdown=row["markdown"],
+        source_conversation_ids=json.loads(row["source_conversation_ids_json"] or "[]"),
+        stats=json.loads(row["stats_json"] or "{}"),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _analysis_response(row) -> ConversationAnalysis:
+    return ConversationAnalysis(**_analysis_row_to_dict(row))
+
+
+def _text_item(value) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        for key in ("content", "text", "title", "description"):
+            if value.get(key):
+                return str(value[key])
+    return ""
+
+

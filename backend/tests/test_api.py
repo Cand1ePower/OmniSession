@@ -1,12 +1,14 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 import zipfile
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi.testclient import TestClient
 
 from app.config import settings
+from app.core.llm_provider import LLMResult
 from app.db.connection import get_connection
 from app.db.repository import ImportedConversation, ImportedMessage, insert_conversation
 from app.db.schema import init_db
@@ -49,6 +51,15 @@ def test_import_and_read_conversation(tmp_path: Path) -> None:
     assert len(conversations) == 1
     assert conversations[0]["title"] == "Local memory"
 
+    page_response = client.get("/api/conversations/page", params={"limit": 1, "offset": 0})
+    assert page_response.status_code == 200
+    page = page_response.json()
+    assert page["total"] == 1
+    assert page["limit"] == 1
+    assert page["offset"] == 0
+    assert page["has_more"] is False
+    assert page["items"][0]["title"] == "Local memory"
+
     detail_response = client.get(f"/api/conversations/{conversations[0]['id']}")
     assert detail_response.status_code == 200
     assert [message["content"] for message in detail_response.json()["messages"]] == [
@@ -62,6 +73,122 @@ def test_import_and_read_conversation(tmp_path: Path) -> None:
     )
     assert duplicate_response.status_code == 200
     assert duplicate_response.json()["skipped_items"] == 1
+
+
+def test_mojibake_data_quality_preview_and_repair(tmp_path: Path) -> None:
+    settings.database_path = tmp_path / "mojibake.sqlite3"
+    with get_connection(settings.database_path) as connection:
+        init_db(connection)
+
+    zip_path = tmp_path / "chatgpt.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr(
+            "conversations.json",
+            json.dumps(
+                [
+                    {
+                        "id": "conv-mojibake",
+                        "title": "Original title",
+                        "messages": [
+                            {"id": "m1", "role": "user", "content": {"parts": ["批量获取企业文档"]}},
+                            {"id": "m2", "role": "assistant", "content": {"parts": ["可以先做 data quality scan。"]}},
+                        ],
+                    }
+                ],
+                ensure_ascii=False,
+            ),
+        )
+
+    client = TestClient(app)
+    with zip_path.open("rb") as file:
+        import_response = client.post("/api/imports/chatgpt", files={"file": ("chatgpt.zip", file, "application/zip")})
+    assert import_response.status_code == 200
+    conversation_id = client.get("/api/conversations").json()[0]["id"]
+
+    bad_title = "æ¹éè·åä¼ä¸ææ¡£"
+    bad_tag = "ç¼ç¨å¼å"
+    with get_connection(settings.database_path) as connection:
+        connection.execute(
+            "UPDATE conversations SET title = ?, original_title = ?, tags_json = ? WHERE id = ?",
+            (bad_title, bad_title, json.dumps([bad_tag], ensure_ascii=False), conversation_id),
+        )
+        connection.execute("UPDATE message_fts SET title = ? WHERE conversation_id = ?", (bad_title, conversation_id))
+
+    preview = client.get("/api/data-quality/mojibake", params={"limit": 10})
+    assert preview.status_code == 200
+    preview_json = preview.json()
+    assert preview_json["affected_conversations"] == 1
+    assert any(sample["after"] == "批量获取企业文档" for sample in preview_json["samples"])
+
+    dry_run = client.post("/api/data-quality/mojibake/repair", json={"limit": 10, "dry_run": True})
+    assert dry_run.status_code == 200
+    assert dry_run.json()["changed_conversations"] == 1
+    assert client.get(f"/api/conversations/{conversation_id}").json()["title"] == bad_title
+
+    repair = client.post("/api/data-quality/mojibake/repair", json={"limit": 10, "dry_run": False})
+    assert repair.status_code == 200
+    assert repair.json()["changed_conversations"] == 1
+    detail = client.get(f"/api/conversations/{conversation_id}").json()
+    assert detail["title"] == "批量获取企业文档"
+    assert detail["original_title"] == "批量获取企业文档"
+    assert detail["tags"] == ["编程开发"]
+    assert client.get("/api/search", params={"q": "scan"}).json()[0]["title"] == "批量获取企业文档"
+
+
+def test_rule_settings_apply_to_imports_and_existing_conversations(tmp_path: Path) -> None:
+    settings.database_path = tmp_path / "rules.sqlite3"
+    with get_connection(settings.database_path) as connection:
+        init_db(connection)
+
+    client = TestClient(app)
+    tag_rules = [
+        {"tag": "本地规则标签", "keywords": ["AcmeMemory"]},
+        {"tag": "代码调试", "keywords": ["traceback"]},
+    ]
+    project_rules = [{"project": "Acme 记忆系统", "keywords": ["AcmeMemory"]}]
+    tag_response = client.put("/api/settings/tag-rules", json=tag_rules)
+    project_response = client.put("/api/settings/project-rules", json=project_rules)
+    assert tag_response.status_code == 200
+    assert project_response.status_code == 200
+    assert client.get("/api/settings/tag-rules").json()[0]["tag"] == "本地规则标签"
+    assert client.get("/api/settings/project-rules").json()[0]["project"] == "Acme 记忆系统"
+
+    zip_path = tmp_path / "rules.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr(
+            "conversations.json",
+            json.dumps(
+                [
+                    {
+                        "id": "conv-rules",
+                        "title": "AcmeMemory import",
+                        "messages": [
+                            {"id": "r1", "role": "user", "content": {"parts": ["请规划 AcmeMemory 的设置页"]}},
+                            {"id": "r2", "role": "assistant", "content": {"parts": ["可以先做规则配置。"]}},
+                        ],
+                    }
+                ],
+                ensure_ascii=False,
+            ),
+        )
+    with zip_path.open("rb") as file:
+        import_response = client.post("/api/imports/chatgpt", files={"file": ("rules.zip", file, "application/zip")})
+    assert import_response.status_code == 200
+    imported = client.get("/api/conversations").json()[0]
+    assert imported["tags"] == ["本地规则标签"]
+    assert imported["project"] == "Acme 记忆系统"
+
+    with get_connection(settings.database_path) as connection:
+        connection.execute(
+            "UPDATE conversations SET title = ?, clean_content = ?, tags_json = ?, project = ? WHERE id = ?",
+            ("traceback debug", "traceback in local worker", "[]", "", imported["id"]),
+        )
+    apply_response = client.post("/api/settings/rules/apply", json={"limit": 100, "overwrite_tags": True, "overwrite_project": False})
+    assert apply_response.status_code == 200
+    assert apply_response.json()["updated_conversations"] == 1
+    detail = client.get(f"/api/conversations/{imported['id']}").json()
+    assert detail["tags"] == ["代码调试"]
+    assert detail["project"] == ""
 
 
 def test_search_accepts_plain_user_input(tmp_path: Path) -> None:
@@ -103,6 +230,442 @@ def test_search_accepts_plain_user_input(tmp_path: Path) -> None:
 
     assert response.status_code == 200
     assert response.json()[0]["title"] == "Search syntax"
+
+
+def test_dashboard_and_enhanced_list_use_normalized_fields(tmp_path: Path) -> None:
+    settings.database_path = tmp_path / "dashboard.sqlite3"
+    with get_connection(settings.database_path) as connection:
+        init_db(connection)
+
+    zip_path = tmp_path / "chatgpt.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr(
+            "conversations.json",
+            json.dumps(
+                [
+                    {
+                        "id": "conv-dashboard",
+                        "title": "FastAPI RAG dashboard",
+                        "create_time": 1700000000,
+                        "update_time": 1700000100,
+                        "messages": [
+                            {"id": "m1", "role": "user", "content": {"parts": ["用 FastAPI 做 RAG Dashboard"]}},
+                            {"id": "m2", "role": "assistant", "content": {"parts": ["可以先做统计看板"]}},
+                        ],
+                    }
+                ],
+                ensure_ascii=False,
+            ),
+        )
+
+    client = TestClient(app)
+    with zip_path.open("rb") as file:
+        response = client.post("/api/imports/chatgpt", files={"file": ("chatgpt.zip", file, "application/zip")})
+    assert response.status_code == 200
+
+    dashboard = client.get("/api/dashboard")
+    assert dashboard.status_code == 200
+    dashboard_json = dashboard.json()
+    assert dashboard_json["total_conversations"] == 1
+    assert dashboard_json["total_messages"] == 2
+    assert dashboard_json["user_messages"] == 1
+    assert dashboard_json["assistant_messages"] == 1
+    assert dashboard_json["platforms"][0]["platform"] == "ChatGPT"
+
+    list_response = client.get("/api/conversations", params={"platform": "ChatGPT", "tag": "AI / RAG / Agent", "q": "FastAPI"})
+    assert list_response.status_code == 200
+    conversations = list_response.json()
+    assert len(conversations) == 1
+    assert conversations[0]["platform"] == "ChatGPT"
+    assert "编程开发" in conversations[0]["tags"]
+    assert "AI / RAG / Agent" in conversations[0]["tags"]
+
+
+def test_tags_projects_analysis_queue_prompts_and_llm_settings(tmp_path: Path, monkeypatch) -> None:
+    settings.database_path = tmp_path / "batch-two.sqlite3"
+    with get_connection(settings.database_path) as connection:
+        init_db(connection)
+
+    zip_path = tmp_path / "chatgpt.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr(
+            "conversations.json",
+            json.dumps(
+                [
+                    {
+                        "id": "conv-batch-two",
+                        "title": "LangGraph 项目规划",
+                        "messages": [
+                            {"id": "m1", "role": "user", "content": {"parts": ["用 LangGraph 规划项目路线图"]}},
+                            {"id": "m2", "role": "assistant", "content": {"parts": ["先建立项目管理页面"]}},
+                        ],
+                    }
+                ],
+                ensure_ascii=False,
+            ),
+        )
+
+    client = TestClient(app)
+    with zip_path.open("rb") as file:
+        import_response = client.post("/api/imports/chatgpt", files={"file": ("chatgpt.zip", file, "application/zip")})
+    assert import_response.status_code == 200
+
+    conversations = client.get("/api/conversations").json()
+    conversation_id = conversations[0]["id"]
+
+    tag_response = client.get("/api/tags")
+    assert tag_response.status_code == 200
+    tag_names = {item["tag"] for item in tag_response.json()}
+    assert "AI / RAG / Agent" in tag_names
+    assert "项目规划" in tag_names
+
+    project_create = client.post("/api/projects", json={"name": "AI 对话复盘系统", "summary": "第二批功能"})
+    assert project_create.status_code == 200
+    assert project_create.json()["name"] == "AI 对话复盘系统"
+
+    assign_response = client.patch(
+        f"/api/conversations/{conversation_id}/project",
+        json={"project": "AI 对话复盘系统"},
+    )
+    assert assign_response.status_code == 200
+    assert assign_response.json()["project"] == "AI 对话复盘系统"
+
+    project_detail = client.get("/api/projects/AI 对话复盘系统")
+    assert project_detail.status_code == 200
+    assert project_detail.json()["conversation_count"] == 1
+    assert project_detail.json()["conversations"][0]["id"] == conversation_id
+
+    enqueue_response = client.post("/api/analysis/enqueue", json={"conversation_ids": [conversation_id]})
+    assert enqueue_response.status_code == 200
+    assert enqueue_response.json() == {"created_jobs": 1, "skipped_items": 0}
+
+    jobs_response = client.get("/api/analysis/jobs")
+    assert jobs_response.status_code == 200
+    jobs = jobs_response.json()
+    assert jobs[0]["conversation_id"] == conversation_id
+    assert jobs[0]["status"] == "pending"
+
+    queue_response = client.get("/api/analysis-queue")
+    assert queue_response.status_code == 200
+    assert queue_response.json()["pending"] == 1
+
+    pause_response = client.post("/api/analysis-queue/control", json={"action": "pause_pending"})
+    assert pause_response.status_code == 200
+    assert pause_response.json()["changed_jobs"] == 1
+    assert pause_response.json()["queue"]["paused"] == 1
+
+    paused_run = client.post(f"/api/analysis/jobs/{jobs[0]['id']}/run")
+    assert paused_run.status_code == 409
+
+    resume_response = client.post("/api/analysis-queue/control", json={"action": "resume_paused"})
+    assert resume_response.status_code == 200
+    assert resume_response.json()["changed_jobs"] == 1
+    assert resume_response.json()["queue"]["pending"] == 1
+
+    prompts_response = client.get("/api/prompts")
+    assert prompts_response.status_code == 200
+    assert "conversation_analysis_v1" in {item["name"] for item in prompts_response.json()}
+
+    llm_validate_missing = client.post("/api/settings/llm/validate")
+    assert llm_validate_missing.status_code == 200
+    assert llm_validate_missing.json()["ok"] is False
+    assert "base_url" in llm_validate_missing.json()["message"]
+
+    settings_response = client.put(
+        "/api/settings/llm",
+        json={
+            "provider": "openai_compatible",
+            "base_url": "https://example.test/v1",
+            "model": "demo-model",
+            "api_key": "secret",
+            "temperature": 0.1,
+            "max_output_tokens": 800,
+            "timeout_seconds": 30,
+        },
+    )
+    assert settings_response.status_code == 200
+    settings_json = settings_response.json()
+    assert settings_json["api_key_configured"] is True
+    assert "api_key" not in settings_json or settings_json["api_key"] is None
+    llm_validate = client.post("/api/settings/llm/validate")
+    assert llm_validate.status_code == 200
+    assert llm_validate.json()["ok"] is True
+    assert llm_validate.json()["model"] == "demo-model"
+
+    settings_update = client.put(
+        "/api/settings/llm",
+        json={
+            "provider": "openai_compatible",
+            "base_url": "https://example.test/v1",
+            "model": "changed-model",
+            "temperature": 0.1,
+            "max_output_tokens": 800,
+            "timeout_seconds": 30,
+        },
+    )
+    assert settings_update.status_code == 200
+    assert settings_update.json()["api_key_configured"] is True
+
+    embedding_settings = client.put(
+        "/api/settings/embedding",
+        json={
+            "provider": "openai_compatible",
+            "base_url": "https://example.test/v1",
+            "model": "text-embedding-demo",
+            "api_key": "embedding-secret",
+            "timeout_seconds": 20,
+            "dimensions": 256,
+        },
+    )
+    assert embedding_settings.status_code == 200
+    embedding_json = embedding_settings.json()
+    assert embedding_json["provider"] == "openai_compatible"
+    assert embedding_json["model"] == "text-embedding-demo"
+    assert embedding_json["api_key_configured"] is True
+    assert "api_key" not in embedding_json or embedding_json["api_key"] is None
+
+    preferences = client.put(
+        "/api/settings/app/preferences",
+        json={"analysis_concurrency": 3, "privacy_local_first": False, "backup_reminder_enabled": False},
+    )
+    assert preferences.status_code == 200
+    assert preferences.json() == {"analysis_concurrency": 3, "privacy_local_first": False, "backup_reminder_enabled": False}
+
+    app_settings = client.get("/api/settings/app")
+    assert app_settings.status_code == 200
+    assert app_settings.json()["embedding_provider"] == "openai_compatible"
+    assert app_settings.json()["embedding_model"] == "text-embedding-demo"
+    assert app_settings.json()["analysis_concurrency"] == 3
+    assert app_settings.json()["privacy_local_first"] is False
+    assert app_settings.json()["backup_reminder_enabled"] is False
+
+    reset_embedding = client.put("/api/settings/embedding", json={"provider": "local_hashing"})
+    assert reset_embedding.status_code == 200
+    assert reset_embedding.json()["model"] == "local-hashing-v1"
+    embedding_validate = client.post("/api/settings/embedding/validate")
+    assert embedding_validate.status_code == 200
+    assert embedding_validate.json()["ok"] is True
+
+    class FakeProvider:
+        def generate_json(self, prompt: str, schema: dict | None = None) -> LLMResult:
+            assert "Conversation metadata JSON" in prompt
+            return LLMResult(
+                output={
+                    "generated_title": "AI 对话复盘路线",
+                    "summary": "讨论 LangGraph 项目规划和项目管理页面。",
+                    "topics": ["AI 对话管理", "项目规划"],
+                    "tags": ["AI / RAG / Agent", "项目规划"],
+                    "project_suggestion": "AI 对话复盘系统",
+                    "intent": "功能规划",
+                    "key_points": ["先建立项目管理页面"],
+                    "decisions": ["先做本地统计闭环"],
+                    "todo_items": ["实现分析队列执行"],
+                    "reusable_knowledge": ["分析结果必须回溯原始对话"],
+                    "risk_notes": ["不要导入时同步调用大模型"],
+                },
+                model_name="fake-model",
+                token_usage={"prompt_tokens": 10, "completion_tokens": 20},
+            )
+
+    monkeypatch.setattr("app.api.routes.build_llm_provider", lambda value: FakeProvider())
+    run_response = client.post(f"/api/analysis/jobs/{jobs[0]['id']}/run")
+    assert run_response.status_code == 200
+    run_json = run_response.json()
+    assert run_json["job"]["status"] == "completed"
+    assert run_json["analysis"]["summary"] == "讨论 LangGraph 项目规划和项目管理页面。"
+    assert run_json["analysis"]["todo_items"] == ["实现分析队列执行"]
+
+    analysis_response = client.get(f"/api/analysis/{conversation_id}")
+    assert analysis_response.status_code == 200
+    assert analysis_response.json()["model_name"] == "fake-model"
+
+    detail_after_analysis = client.get(f"/api/conversations/{conversation_id}")
+    assert detail_after_analysis.status_code == 200
+    assert detail_after_analysis.json()["analysis_status"] == "completed"
+    assert detail_after_analysis.json()["summary"] == "讨论 LangGraph 项目规划和项目管理页面。"
+    assert detail_after_analysis.json()["analysis"]["decisions"] == ["先做本地统计闭环"]
+
+    todos_response = client.get("/api/todos")
+    assert todos_response.status_code == 200
+    todos = todos_response.json()
+    assert todos[0]["content"] == "实现分析队列执行"
+    assert todos[0]["status"] == "open"
+    assert todos[0]["conversation_id"] == conversation_id
+
+    manual_update = client.patch(
+        f"/api/conversations/{conversation_id}",
+        json={
+            "title": "手动修正标题",
+            "summary": "人工确认后的摘要。",
+            "tags": ["人工复核", "AI / RAG / Agent"],
+            "project": "人工归档项目",
+        },
+    )
+    assert manual_update.status_code == 200
+    manual_json = manual_update.json()
+    assert manual_json["title"] == "手动修正标题"
+    assert manual_json["summary"] == "人工确认后的摘要。"
+    assert manual_json["project"] == "人工归档项目"
+    assert manual_json["tags"] == ["人工复核", "AI / RAG / Agent"]
+
+    analysis_update = client.patch(
+        f"/api/analysis/{conversation_id}",
+        json={
+            "summary": "分析摘要人工修正。",
+            "todo_items": ["补齐手动编辑入口", "复查待办状态"],
+            "risk_notes": ["人工修正不能覆盖原始对话"],
+        },
+    )
+    assert analysis_update.status_code == 200
+    assert analysis_update.json()["todo_items"] == ["补齐手动编辑入口", "复查待办状态"]
+
+    todo_update = client.patch(
+        f"/api/todos/{conversation_id}:todo:0",
+        json={"content": "补齐待办状态编辑", "status": "doing"},
+    )
+    assert todo_update.status_code == 200
+    assert todo_update.json()["content"] == "补齐待办状态编辑"
+    assert todo_update.json()["status"] == "doing"
+
+    updated_todos = client.get("/api/todos", params={"status": "doing"}).json()
+    assert updated_todos[0]["content"] == "补齐待办状态编辑"
+    assert updated_todos[0]["conversation_title"] == "手动修正标题"
+
+    knowledge_response = client.get("/api/knowledge", params={"tag": "AI / RAG / Agent"})
+    assert knowledge_response.status_code == 200
+    knowledge = knowledge_response.json()
+    assert knowledge[0]["content"] == "分析结果必须回溯原始对话"
+    assert knowledge[0]["conversation_id"] == conversation_id
+
+    timeline_response = client.get("/api/timeline", params={"grain": "day"})
+    assert timeline_response.status_code == 200
+    timeline = timeline_response.json()
+    assert timeline[0]["conversation_count"] == 1
+    assert timeline[0]["todo_count"] == 2
+    assert timeline[0]["knowledge_count"] == 1
+    assert timeline[0]["decision_count"] == 1
+    assert timeline[0]["conversations"][0]["id"] == conversation_id
+
+    report_response = client.post("/api/reports/generate", json={"report_type": "daily"})
+    assert report_response.status_code == 200
+    report = report_response.json()
+    assert report["report_type"] == "daily"
+    assert report["source_conversation_ids"] == [conversation_id]
+    assert "补齐待办状态编辑" in report["markdown"]
+    assert f"[#{conversation_id}]" in report["markdown"]
+
+    reports_response = client.get("/api/reports")
+    assert reports_response.status_code == 200
+    assert reports_response.json()[0]["id"] == report["id"]
+
+    markdown_response = client.get(f"/api/reports/{report['id']}/markdown")
+    assert markdown_response.status_code == 200
+    assert markdown_response.text == report["markdown"]
+
+    enhanced_search = client.get("/api/search/enhanced", params={"q": "回溯原始对话"})
+    assert enhanced_search.status_code == 200
+    assert enhanced_search.json()[0]["conversation_id"] == conversation_id
+    assert enhanced_search.json()[0]["match_type"] == "reusable_knowledge"
+
+    semantic_rebuild = client.post("/api/semantic/index/rebuild", params={"force": True})
+    assert semantic_rebuild.status_code == 200
+    assert semantic_rebuild.json()["indexed_conversations"] == 1
+
+    semantic_search = client.get("/api/semantic/search", params={"q": "分析结果回溯原始对话"})
+    assert semantic_search.status_code == 200
+    assert semantic_search.json()[0]["conversation_id"] == conversation_id
+
+    similar_zip = tmp_path / "similar.zip"
+    with zipfile.ZipFile(similar_zip, "w") as archive:
+        archive.writestr(
+            "conversations.json",
+            json.dumps(
+                [
+                    {
+                        "id": "conv-similar",
+                        "title": "分析结果回溯策略",
+                        "messages": [
+                            {"id": "s1", "role": "user", "content": {"parts": ["分析结果必须回溯原始对话并沉淀知识"]}},
+                            {"id": "s2", "role": "assistant", "content": {"parts": ["可以用来源对话 ID 保持可追踪。"]}},
+                        ],
+                    }
+                ],
+                ensure_ascii=False,
+            ),
+        )
+    with similar_zip.open("rb") as file:
+        similar_import = client.post("/api/imports/chatgpt", files={"file": ("similar.zip", file, "application/zip")})
+    assert similar_import.status_code == 200
+    similar_id = next(item["id"] for item in client.get("/api/conversations").json() if item["title"] == "分析结果回溯策略")
+    similar_enqueue = client.post("/api/analysis/enqueue", json={"conversation_ids": [similar_id]})
+    assert similar_enqueue.status_code == 200
+    batch_run = client.post("/api/analysis-queue/run", json={"limit": 1})
+    assert batch_run.status_code == 200
+    assert batch_run.json()["attempted_jobs"] == 1
+    assert batch_run.json()["completed_jobs"] == 1
+
+    worker_start = client.post("/api/analysis-queue/worker/start", json={"interval_seconds": 0.5})
+    assert worker_start.status_code == 200
+    assert worker_start.json()["running"] is True
+    assert worker_start.json()["batch_size"] == 3
+
+    worker_status = client.get("/api/analysis-queue/worker")
+    assert worker_status.status_code == 200
+    assert worker_status.json()["running"] is True
+
+    worker_stop = client.post("/api/analysis-queue/worker/stop")
+    assert worker_stop.status_code == 200
+    assert worker_stop.json()["running"] is False
+
+    client.post("/api/semantic/index/rebuild", params={"force": True})
+    similar_response = client.get(f"/api/semantic/similar/{conversation_id}")
+    assert similar_response.status_code == 200
+    assert similar_response.json()[0]["conversation_id"] == similar_id
+
+    debug_response = client.get("/api/debug/logs")
+    assert debug_response.status_code == 200
+    debug_json = debug_response.json()
+    assert debug_json["embedding_index"]["indexed_conversations"] == 2
+    assert debug_json["import_tasks"]
+    assert debug_json["analysis_jobs"]
+    assert debug_json["llm_calls"][0]["status"] == "completed"
+
+    conversation_markdown = client.get(f"/api/exports/conversations/{conversation_id}/markdown")
+    assert conversation_markdown.status_code == 200
+    assert "## AI 分析" in conversation_markdown.text
+    assert "conversation:" in conversation_markdown.text
+
+    todos_markdown = client.get("/api/exports/todos/markdown")
+    assert todos_markdown.status_code == 200
+    assert "补齐待办状态编辑" in todos_markdown.text
+
+    project_markdown = client.get(f"/api/exports/projects/{quote('人工归档项目')}/markdown")
+    assert project_markdown.status_code == 200
+    assert "# 项目复盘：人工归档项目" in project_markdown.text
+    assert "先做本地统计闭环" in project_markdown.text
+    assert "补齐待办状态编辑" in project_markdown.text
+    assert "分析结果必须回溯原始对话" in project_markdown.text
+    assert f"conversation:{conversation_id}" in project_markdown.text
+
+    backup_response = client.get("/api/backup/export")
+    assert backup_response.status_code == 200
+    assert backup_response.headers["content-type"] == "application/zip"
+    backup_info_response = client.get("/api/backup/info")
+    assert backup_info_response.status_code == 200
+    assert backup_info_response.json()["latest_backup_at"]
+
+    delete_response = client.post("/api/conversations/delete", json={"conversation_ids": [conversation_id]})
+    assert delete_response.status_code == 200
+    remaining_after_delete = client.get("/api/conversations").json()
+    assert {item["id"] for item in remaining_after_delete} == {similar_id}
+
+    restore_response = client.post(
+        "/api/backup/restore",
+        files={"file": ("backup.zip", backup_response.content, "application/zip")},
+    )
+    assert restore_response.status_code == 200
+    restored = client.get("/api/conversations").json()
+    assert conversation_id in {item["id"] for item in restored}
 
 
 def test_agent_rescan_replaces_existing_conversation(tmp_path: Path) -> None:
@@ -298,3 +861,4 @@ def test_delete_conversation_selection_rejects_empty_selection(tmp_path: Path) -
     response = client.post("/api/conversations/delete", json={"conversation_ids": []})
 
     assert response.status_code == 400
+
