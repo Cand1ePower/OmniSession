@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import json
-import tempfile
+import re
 import zipfile
 from dataclasses import dataclass, field
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -25,74 +26,129 @@ class ChatGPTParseResult:
 
 def parse_chatgpt_export(path: Path) -> ChatGPTParseResult:
     file_hash = hash_file(path)
-    with tempfile.TemporaryDirectory(prefix="aimem-chatgpt-") as tmp_dir:
-        tmp_path = Path(tmp_dir)
-        if path.suffix.lower() == ".zip":
-            _extract_zip(path, tmp_path)
-            conversations_file = _find_conversations_file(tmp_path)
-        else:
-            conversations_file = path
+    raw_conversations, conversation_files = _load_conversation_records(path)
 
+    conversations: list[ImportedConversation] = []
+    errors: list[str] = []
+    for index, item in enumerate(raw_conversations):
         try:
-            raw = json.loads(conversations_file.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
-            raise ChatGPTImportError(f"Invalid JSON in {conversations_file}: {exc}") from exc
+            conversation = _parse_conversation(item)
+        except Exception as exc:  # noqa: BLE001 - importers must isolate malformed records
+            errors.append(f"conversation[{index}] failed: {exc}")
+            continue
+        if conversation.messages:
+            conversations.append(conversation)
 
-        if isinstance(raw, dict) and isinstance(raw.get("conversations"), list):
-            raw_conversations = raw["conversations"]
-        elif isinstance(raw, list):
-            raw_conversations = raw
-        else:
-            raise ChatGPTImportError("Could not find a conversations list in the export")
-
-        conversations: list[ImportedConversation] = []
-        errors: list[str] = []
-        for index, item in enumerate(raw_conversations):
-            try:
-                conversation = _parse_conversation(item)
-            except Exception as exc:  # noqa: BLE001 - importers must isolate malformed records
-                errors.append(f"conversation[{index}] failed: {exc}")
-                continue
-            if conversation.messages:
-                conversations.append(conversation)
-
-        return ChatGPTParseResult(
-            conversations=conversations,
-            errors=errors,
-            file_hash=file_hash,
-            source_metadata={
-                "conversation_file": str(conversations_file),
-                "format": "chatgpt_export",
-                "parse_errors": errors,
-            },
-        )
+    return ChatGPTParseResult(
+        conversations=conversations,
+        errors=errors,
+        file_hash=file_hash,
+        source_metadata={
+            "conversation_files": conversation_files,
+            "format": "chatgpt_export",
+            "parse_errors": errors,
+        },
+    )
 
 
-def _extract_zip(path: Path, target: Path) -> None:
+def _load_conversation_records(path: Path) -> tuple[list[Any], list[str]]:
+    if path.suffix.lower() != ".zip":
+        return _records_from_json_bytes(path.read_bytes(), str(path))
+
+    candidates: list[tuple[str, list[Any]]] = []
     try:
         with zipfile.ZipFile(path) as archive:
-            for member in archive.infolist():
-                member_path = target / member.filename
-                resolved = member_path.resolve()
-                if not str(resolved).startswith(str(target.resolve())):
-                    raise ChatGPTImportError(f"Unsafe ZIP path: {member.filename}")
-            archive.extractall(target)
+            _collect_zip_conversation_candidates(archive, "", candidates, depth=0)
     except zipfile.BadZipFile as exc:
         raise ChatGPTImportError(f"Invalid ZIP file: {path}") from exc
 
+    if not candidates:
+        raise ChatGPTImportError("Could not find ChatGPT conversation JSON in the export")
 
-def _find_conversations_file(root: Path) -> Path:
-    candidates = [
-        path
-        for path in root.rglob("*.json")
-        if path.name.lower() in {"conversations.json", "conversation.json"}
-    ]
-    if not candidates:
-        candidates = list(root.rglob("*.json"))
-    if not candidates:
-        raise ChatGPTImportError("ZIP did not contain any JSON files")
-    candidates.sort(key=lambda item: (item.name.lower() != "conversations.json", len(str(item))))
-    return candidates[0]
+    candidates.sort(key=lambda item: _conversation_file_sort_key(item[0]))
+    records: list[Any] = []
+    files: list[str] = []
+    for name, items in candidates:
+        records.extend(items)
+        files.append(name)
+    return records, files
+
+
+def _collect_zip_conversation_candidates(
+    archive: zipfile.ZipFile,
+    prefix: str,
+    candidates: list[tuple[str, list[Any]]],
+    *,
+    depth: int,
+) -> None:
+    if depth > 3:
+        return
+
+    for member in archive.infolist():
+        if member.is_dir():
+            continue
+        _ensure_safe_zip_name(member.filename)
+        lower_name = member.filename.lower()
+        display_name = f"{prefix}{member.filename}"
+        if lower_name.endswith(".zip"):
+            try:
+                with zipfile.ZipFile(BytesIO(archive.read(member))) as nested_archive:
+                    _collect_zip_conversation_candidates(
+                        nested_archive,
+                        f"{display_name}!",
+                        candidates,
+                        depth=depth + 1,
+                    )
+            except zipfile.BadZipFile:
+                continue
+            continue
+        if not lower_name.endswith(".json") or not _looks_like_conversation_json_name(member.filename):
+            continue
+        records, _ = _records_from_json_bytes(archive.read(member), display_name)
+        if records:
+            candidates.append((display_name, records))
+
+
+def _records_from_json_bytes(raw_bytes: bytes, source_name: str) -> tuple[list[Any], list[str]]:
+    try:
+        raw = json.loads(raw_bytes.decode("utf-8-sig"))
+    except UnicodeDecodeError as exc:
+        raise ChatGPTImportError(f"Could not decode {source_name} as UTF-8 JSON") from exc
+    except json.JSONDecodeError as exc:
+        raise ChatGPTImportError(f"Invalid JSON in {source_name}: {exc}") from exc
+
+    if isinstance(raw, dict) and isinstance(raw.get("conversations"), list):
+        return raw["conversations"], [source_name]
+    if isinstance(raw, list) and all(isinstance(item, dict) and _looks_like_conversation_record(item) for item in raw):
+        return raw, [source_name]
+    raise ChatGPTImportError(f"Could not find a conversations list in {source_name}")
+
+
+def _looks_like_conversation_json_name(name: str) -> bool:
+    lower_name = Path(name).name.lower()
+    return lower_name in {"conversations.json", "conversation.json"} or re.fullmatch(
+        r"conversations-\d+\.json",
+        lower_name,
+    )
+
+
+def _looks_like_conversation_record(item: dict[str, Any]) -> bool:
+    return "mapping" in item or "messages" in item or "conversation_id" in item or "title" in item
+
+
+def _conversation_file_sort_key(name: str) -> tuple[int, str]:
+    lower_name = Path(name).name.lower()
+    if lower_name == "conversations.json":
+        return (0, lower_name)
+    if re.fullmatch(r"conversations-\d+\.json", lower_name):
+        return (1, lower_name)
+    return (2, lower_name)
+
+
+def _ensure_safe_zip_name(name: str) -> None:
+    normalized = name.replace("\\", "/")
+    if normalized.startswith("/") or ".." in Path(normalized).parts:
+        raise ChatGPTImportError(f"Unsafe ZIP path: {name}")
 
 
 def _parse_conversation(raw: Any) -> ImportedConversation:
@@ -255,4 +311,3 @@ def _title_from_messages(messages: list[ImportedMessage]) -> str | None:
             title = " ".join(message.content.split())
             return title[:80]
     return None
-
