@@ -53,9 +53,9 @@ const AIMemDom = (() => {
     return null
   }
 
-  // 直接按文案找可点元素(button/角色元素优先,短文本兜底)。
-  function findClickable(candidates, { allowLoose = false } = {}) {
-    const strict = document.querySelectorAll('button, [role="button"], [role="menuitem"], [role="tab"], a')
+  // 直接按文案找可点元素(button/角色元素优先,短文本兜底)。root 可传弹窗节点做局部查找。
+  function findClickable(candidates, { allowLoose = false, root = document } = {}) {
+    const strict = root.querySelectorAll('button, [role="button"], [role="menuitem"], [role="tab"], a')
     for (const node of strict) {
       const text = (node.textContent || '').trim()
       if (!text || !visible(node)) continue
@@ -67,7 +67,7 @@ const AIMemDom = (() => {
       if (candidates.some((c) => text.includes(c))) return node
     }
     if (allowLoose) {
-      const loose = document.querySelectorAll('div, span, li')
+      const loose = root.querySelectorAll('div, span, li')
       for (const node of loose) {
         const text = (node.textContent || '').trim()
         if (!text || text.length > 16 || !visible(node)) continue

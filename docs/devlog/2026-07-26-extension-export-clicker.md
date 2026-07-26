@@ -63,6 +63,12 @@
 2. **Gemini Takeout 自动勾选**(新适配器 `content/gemini-takeout.js`):应用「导出 Gemini」登记任务 → 打开 takeout.google.com → 等产品列表加载 → 「取消全选」按钮(中英)或逐个取消 → 按 aria-label/行文本找到 Gemini 行勾上 → 复核清掉漏网已选项 → HUD 提示"请点下一步"。Takeout 打包完成邮件下载的 takeout-*.zip 本来就会被下载监听识别为 gemini 自动导入(Phase 2 已有)。
 3. 应用面板 Gemini 按钮从"打开 Takeout 链接"升级为正式导出任务。
 
+## v0.3.1(2026-07-26,Takeout 选项勘误)
+
+查证(llmnesia / xtrace / univik 一致):**Takeout 顶层「Gemini」只导出 Gems 配置,不含对话**;网页对话在「我的活动 My Activity → 该行"包含所有活动数据"按钮 → 弹窗只勾 Gemini Apps」,导出为 `Takeout/My Activity/Gemini Apps/MyActivity.html`。适配器重写为嵌套流程:取消全选 → 勾 My Activity(排除 Gemini 行误匹配)→ 打开行内活动数据弹窗 → 弹窗内取消全选 → 只勾 Gemini Apps → 复核 → 确定 → 提示点「下一步」。弹窗没有 Gemini Apps 时明确报"账号未开启 Gemini Apps Activity"。`findClickable` 支持弹窗局部查找(root 参数)。
+
+已知质量缺口:MyActivity.html 目前走通用 HTML 转录解析,拆不出多轮就整文件保底导入(数据不丢);待第一个真实 Takeout 包落地后按实际结构写专用解析器。
+
 ## 已知风险
 
 - DOM 自动点击天然脆弱:平台改版后需要更新文案候选/选择器。设计上失败必显式回报,绝不静默。
