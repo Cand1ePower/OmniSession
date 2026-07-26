@@ -132,11 +132,14 @@
         AIMemHud.step('api', '接口方式不可用,改用页面点击', 'info')
         await tryExportViaDom()
       }
-      AIMemHud.finishOk('已触发导出。ChatGPT 会发确认邮件,点邮件里的下载链接后,应用会自动导入。')
+      AIMemHud.finishOk('已触发导出!请留意邮箱,收到邮件后点里面的下载链接,文件会被应用自动导入。', 0)
       await backend(`/extension/export-tasks/${task.id}/status`, 'POST', {
         status: 'done',
-        error_message: '已触发导出;等待平台邮件,点邮件里的下载链接后自动导入。',
+        error_message: '已触发导出;请留意邮箱,点邮件里的下载链接后自动导入。',
       })
+      // 切回应用标签页,应用会弹出"留意邮箱"的提示。
+      await AIMemDom.sleep(1200)
+      void chrome.runtime.sendMessage({ type: 'focus-app' })
     } catch (error) {
       log('导出自动化失败:', error)
       log('页面可见按钮:', visibleClickableTexts(40))

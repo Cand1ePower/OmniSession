@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useState } from 'react'
+﻿import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import './App.css'
 
@@ -416,6 +416,7 @@ function App() {
   const [downloadWatch, setDownloadWatch] = useState<DownloadWatchStatus | null>(null)
   const [extensionStatus, setExtensionStatus] = useState<ExtensionStatus | null>(null)
   const [requestingSync, setRequestingSync] = useState<string | null>(null)
+  const extensionRequestStatusRef = useRef<Map<number, string> | null>(null)
   const [timeline, setTimeline] = useState<TimelineItem[]>([])
   const [reports, setReports] = useState<ReviewReport[]>([])
   const [searchResults, setSearchResults] = useState<EnhancedSearchResult[]>([])
@@ -791,6 +792,42 @@ function App() {
     }, 180)
     return () => window.clearTimeout(timer)
   }, [platformFilter, tagFilter, projectFilter])
+
+  // 扩展导出任务进行中时轮询状态;任务完成/失败时弹出对应提示(如"留意邮箱")。
+  useEffect(() => {
+    const active = extensionStatus?.requests.some((item) => item.status === 'pending' || item.status === 'running')
+    if (!active) return
+    const timer = window.setInterval(() => {
+      void loadExtensionStatus().catch(() => undefined)
+    }, 8000)
+    return () => window.clearInterval(timer)
+  }, [extensionStatus])
+
+  useEffect(() => {
+    if (!extensionStatus) return
+    const seen = extensionRequestStatusRef.current
+    if (seen === null) {
+      // 首次加载:只记录历史状态,不为旧任务弹提示。
+      extensionRequestStatusRef.current = new Map(extensionStatus.requests.map((item) => [item.id, item.status]))
+      return
+    }
+    for (const request of extensionStatus.requests) {
+      const previous = seen.get(request.id)
+      if (previous === request.status) continue
+      seen.set(request.id, request.status)
+      if (request.status === 'done') {
+        if (request.platform === 'chatgpt') {
+          showNotice('ChatGPT 导出已触发 📧 请留意邮箱：收到 OpenAI 邮件后点击其中的下载链接，文件下载完成会被自动导入。')
+        } else if (request.platform === 'deepseek') {
+          showNotice('DeepSeek 导出已触发，文件下载完成后会自动导入，无需其他操作。')
+        } else if (request.platform === 'gemini') {
+          showNotice('Takeout 已自动只勾选 Gemini，请回到 Takeout 页面点「下一步」完成创建；打包完成后从邮件下载即自动导入。')
+        }
+      } else if (request.status === 'failed' && previous !== undefined) {
+        setError(`扩展导出任务 #${request.id}（${sourceName(request.platform)}）失败：${request.error_message ?? '未知原因'}`)
+      }
+    }
+  }, [extensionStatus])
 
   useEffect(() => {
     if (!selectedId) {
@@ -2270,8 +2307,8 @@ function ImportView({
           {extensionStatus?.last_seen_at && <span>最近心跳：{formatDate(extensionStatus.last_seen_at)}</span>}
         </div>
         <p className="muted">
-          扩展会在平台页面自动完成「打开导出入口 → 点击导出」，你只需要保持登录。ChatGPT 导出后平台会发确认邮件（点邮件里的下载链接）；DeepSeek
-          直接下载。导出包落到下载目录后会被自动导入，全程不用手动拖文件。
+          扩展会在平台页面自动完成导出操作（右下角有实时进度悬浮窗），你只需要保持登录。ChatGPT 触发后平台发邮件（点邮件里的下载链接）；DeepSeek
+          直接下载全自动；Gemini 会自动在 Takeout 只勾选 Gemini，你点一下「下一步」即可。导出包落到下载目录后自动导入。
         </p>
         <div className="panel-actions">
           <button
@@ -2290,9 +2327,15 @@ function ImportView({
           >
             {requestingSync === 'deepseek' ? '登记中...' : '导出 DeepSeek'}
           </button>
-          <a className="secondary compact-button" href="https://takeout.google.com/" target="_blank" rel="noreferrer" title="Gemini 走 Google Takeout,流程较长,暂不自动化">
-            Gemini（打开 Takeout）
-          </a>
+          <button
+            className="primary compact-button"
+            type="button"
+            disabled={requestingSync !== null}
+            onClick={() => onRequestSync('gemini', 'https://takeout.google.com/settings/takeout')}
+            title="自动在 Takeout 页面取消全选并只勾选 Gemini,勾好后你只需点「下一步」"
+          >
+            {requestingSync === 'gemini' ? '登记中...' : '导出 Gemini'}
+          </button>
         </div>
         {extensionStatus?.requests.length ? (
           <div className="watch-list">

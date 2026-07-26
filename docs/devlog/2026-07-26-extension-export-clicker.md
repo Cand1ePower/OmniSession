@@ -57,6 +57,12 @@
 5. 点击改用完整鼠标事件序列(`pointerdown→mousedown→pointerup→mouseup→click`)+ `scrollIntoView`,兼容 React 合成事件监听。
 6. 公共代码抽到 `content/hud.js` / `content/dom-utils.js`,manifest 按顺序注入。
 
+## v0.3.0(2026-07-26,第二轮反馈:ChatGPT 链路已跑通)
+
+1. **导出成功后回到应用**:ChatGPT 确认导出点击成功 → 扩展 background 用 `chrome.tabs.query` 找到本机应用标签页(127.0.0.1/localhost)并聚焦;应用侧新增任务状态轮询(有 pending/running 时每 8 秒),任务转 done 时按平台弹提示——ChatGPT:"📧 留意邮箱,点邮件里的下载链接后自动导入";失败转 error 提示并带原因。首次加载只记录历史状态,不为旧任务弹窗。
+2. **Gemini Takeout 自动勾选**(新适配器 `content/gemini-takeout.js`):应用「导出 Gemini」登记任务 → 打开 takeout.google.com → 等产品列表加载 → 「取消全选」按钮(中英)或逐个取消 → 按 aria-label/行文本找到 Gemini 行勾上 → 复核清掉漏网已选项 → HUD 提示"请点下一步"。Takeout 打包完成邮件下载的 takeout-*.zip 本来就会被下载监听识别为 gemini 自动导入(Phase 2 已有)。
+3. 应用面板 Gemini 按钮从"打开 Takeout 链接"升级为正式导出任务。
+
 ## 已知风险
 
 - DOM 自动点击天然脆弱:平台改版后需要更新文案候选/选择器。设计上失败必显式回报,绝不静默。

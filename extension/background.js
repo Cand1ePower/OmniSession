@@ -94,5 +94,24 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     getConfig().then(sendResponse)
     return true
   }
+  if (message && message.type === 'focus-app') {
+    // 把应用标签页(本机 127.0.0.1/localhost)切到前台,用于"导出已触发,回应用看提示"。
+    ;(async () => {
+      try {
+        const tabs = await chrome.tabs.query({ url: ['http://127.0.0.1/*', 'http://localhost/*'] })
+        const tab = tabs.find((t) => /:80\d\d\//.test(t.url || '')) || tabs[0]
+        if (tab && tab.id != null) {
+          await chrome.tabs.update(tab.id, { active: true })
+          if (tab.windowId != null) await chrome.windows.update(tab.windowId, { focused: true })
+          sendResponse({ ok: true })
+          return
+        }
+      } catch {
+        // 没权限或没找到:静默降级
+      }
+      sendResponse({ ok: false })
+    })()
+    return true
+  }
   return false
 })
