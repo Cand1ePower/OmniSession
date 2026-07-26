@@ -149,13 +149,6 @@ type DashboardResponse = {
   trend_12m: TimeTrendPoint[]
 }
 
-type TagStat = {
-  tag: string
-  conversation_count: number
-  last_seen_at?: string | null
-  monthly_counts: Record<string, number>
-}
-
 type ProjectSummary = {
   name: string
   summary: string
@@ -318,11 +311,6 @@ type DataQualityRepairResponse = {
   report: DataQualityReport
 }
 
-type TagRule = {
-  tag: string
-  keywords: string[]
-}
-
 type ProjectRule = {
   project: string
   keywords: string[]
@@ -421,7 +409,6 @@ function App() {
   const [conversations, setConversations] = useState<ConversationListItem[]>([])
   const [conversationTotal, setConversationTotal] = useState(0)
   const [conversationHasMore, setConversationHasMore] = useState(false)
-  const [tags, setTags] = useState<TagStat[]>([])
   const [projects, setProjects] = useState<ProjectSummary[]>([])
   const [sourceStatus, setSourceStatus] = useState<SourceSyncStatus[]>([])
   const [downloadWatch, setDownloadWatch] = useState<DownloadWatchStatus | null>(null)
@@ -436,13 +423,11 @@ function App() {
   const [appSettings, setAppSettings] = useState<AppSettings | null>(null)
   const [backupInfo, setBackupInfo] = useState<BackupInfo | null>(null)
   const [dataQuality, setDataQuality] = useState<DataQualityReport | null>(null)
-  const [tagRules, setTagRules] = useState<TagRule[]>([])
   const [projectRules, setProjectRules] = useState<ProjectRule[]>([])
   const [ruleApplyResult, setRuleApplyResult] = useState<RuleApplyResponse | null>(null)
   const [detail, setDetail] = useState<ConversationDetail | null>(null)
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [platformFilter, setPlatformFilter] = useState('')
-  const [tagFilter, setTagFilter] = useState('')
   const [projectFilter, setProjectFilter] = useState('')
   const [query, setQuery] = useState('')
   const [enhancedQuery, setEnhancedQuery] = useState('')
@@ -482,7 +467,6 @@ function App() {
       await Promise.all([
         loadDashboard(),
         loadConversations(),
-        loadTags(),
         loadProjects(),
         loadSourceStatus(),
         loadDownloadWatch(),
@@ -521,7 +505,6 @@ function App() {
     const offset = options.append ? conversations.length : 0
     const params = new URLSearchParams({ limit: String(conversationPageSize), offset: String(offset), sort })
     if (platformFilter) params.set('platform', platformFilter)
-    if (tagFilter) params.set('tag', tagFilter)
     if (projectFilter) params.set('project', projectFilter)
     if (query.trim()) params.set('q', query.trim())
     const response = await fetch(`${API_BASE}/conversations/page?${params}`)
@@ -543,12 +526,6 @@ function App() {
     } finally {
       setLoadingMoreConversations(false)
     }
-  }
-
-  async function loadTags() {
-    const response = await fetch(`${API_BASE}/tags`)
-    if (!response.ok) throw new Error(`标签请求失败：${response.status}`)
-    setTags((await response.json()) as TagStat[])
   }
 
   async function loadProjects() {
@@ -639,38 +616,24 @@ function App() {
   }
 
   async function loadRules() {
-    const [tagResponse, projectResponse] = await Promise.all([
-      fetch(`${API_BASE}/settings/tag-rules`),
-      fetch(`${API_BASE}/settings/project-rules`),
-    ])
-    if (!tagResponse.ok) throw new Error(`标签规则请求失败：${tagResponse.status}`)
+    const projectResponse = await fetch(`${API_BASE}/settings/project-rules`)
     if (!projectResponse.ok) throw new Error(`项目规则请求失败：${projectResponse.status}`)
-    setTagRules((await tagResponse.json()) as TagRule[])
     setProjectRules((await projectResponse.json()) as ProjectRule[])
   }
 
-  async function saveRules(nextTagRules: TagRule[], nextProjectRules: ProjectRule[]) {
+  async function saveRules(nextProjectRules: ProjectRule[]) {
     setSavingRules(true)
     setError(null)
     setNotice(null)
     try {
-      const [tagResponse, projectResponse] = await Promise.all([
-        fetch(`${API_BASE}/settings/tag-rules`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(nextTagRules),
-        }),
-        fetch(`${API_BASE}/settings/project-rules`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(nextProjectRules),
-        }),
-      ])
-      if (!tagResponse.ok) throw new Error(`标签规则保存失败：${tagResponse.status}`)
+      const projectResponse = await fetch(`${API_BASE}/settings/project-rules`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(nextProjectRules),
+      })
       if (!projectResponse.ok) throw new Error(`项目规则保存失败：${projectResponse.status}`)
-      setTagRules((await tagResponse.json()) as TagRule[])
       setProjectRules((await projectResponse.json()) as ProjectRule[])
-      showNotice('规则已保存，后续导入会使用新的标签和项目规则。')
+      showNotice('规则已保存，后续导入会使用新的项目规则。')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '规则保存失败')
     } finally {
@@ -699,7 +662,7 @@ function App() {
     }
   }
 
-  async function applyRules(overwriteTags: boolean, overwriteProject: boolean) {
+  async function applyRules(overwriteProject: boolean) {
     setApplyingRules(true)
     setError(null)
     setNotice(null)
@@ -707,12 +670,12 @@ function App() {
       const response = await fetch(`${API_BASE}/settings/rules/apply`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ limit: 5000, overwrite_tags: overwriteTags, overwrite_project: overwriteProject }),
+        body: JSON.stringify({ limit: 5000, overwrite_tags: false, overwrite_project: overwriteProject }),
       })
       const data = (await response.json().catch(() => null)) as RuleApplyResponse | { detail?: string } | null
       if (!response.ok) throw new Error(data && 'detail' in data ? data.detail : `规则应用失败：${response.status}`)
       setRuleApplyResult(data as RuleApplyResponse)
-      await Promise.all([loadConversations(), loadTags(), loadProjects(), loadDashboard()])
+      await Promise.all([loadConversations(), loadProjects(), loadDashboard()])
       if (selectedId) {
         const detailResponse = await fetch(`${API_BASE}/conversations/${selectedId}`)
         if (detailResponse.ok) setDetail((await detailResponse.json()) as ConversationDetail)
@@ -740,7 +703,7 @@ function App() {
       const result = data as DataQualityRepairResponse
       setDataQuality(result.report)
       if (!dryRun) {
-        await Promise.all([loadConversations(), loadTags(), loadDebugSnapshot()])
+        await Promise.all([loadConversations(), loadDebugSnapshot()])
         if (selectedId) {
           const detailResponse = await fetch(`${API_BASE}/conversations/${selectedId}`)
           if (detailResponse.ok) setDetail((await detailResponse.json()) as ConversationDetail)
@@ -764,7 +727,6 @@ function App() {
     }
     const params = new URLSearchParams({ q: needle, limit: '200' })
     if (platformFilter) params.set('platform', platformFilter)
-    if (tagFilter) params.set('tag', tagFilter)
     if (projectFilter) params.set('project', projectFilter)
     const response = await fetch(`${API_BASE}/search/enhanced?${params}`)
     if (!response.ok) {
@@ -790,7 +752,7 @@ function App() {
       void loadConversations().catch((cause) => setError(cause instanceof Error ? cause.message : '对话列表请求失败'))
     }, 180)
     return () => window.clearTimeout(timer)
-  }, [platformFilter, tagFilter, projectFilter, query, sort])
+  }, [platformFilter, projectFilter, query, sort])
 
   useEffect(() => {
     void loadTimeline(timelineGrain).catch((cause) => setError(cause instanceof Error ? cause.message : '时间线请求失败'))
@@ -802,7 +764,7 @@ function App() {
       void runEnhancedSearch().catch((cause) => setError(cause instanceof Error ? cause.message : '搜索失败'))
     }, 180)
     return () => window.clearTimeout(timer)
-  }, [platformFilter, tagFilter, projectFilter])
+  }, [platformFilter, projectFilter])
 
   // 扩展导出任务进行中时轮询状态;任务完成/失败时弹出对应提示(如"留意邮箱")。
   useEffect(() => {
@@ -927,7 +889,7 @@ function App() {
 
   async function saveConversationEdits(
     conversationId: number,
-    payload: { title: string; summary: string; tags: string[]; project: string },
+    payload: { title: string; summary: string; project: string },
   ) {
     const response = await fetch(`${API_BASE}/conversations/${conversationId}`, {
       method: 'PATCH',
@@ -939,7 +901,7 @@ function App() {
       return
     }
     setDetail((await response.json()) as ConversationDetail)
-    await Promise.all([loadConversations(), loadTags(), loadProjects()])
+    await Promise.all([loadConversations(), loadProjects()])
   }
 
   async function generateReport(reportType: 'daily' | 'weekly' | 'monthly') {
@@ -1004,11 +966,6 @@ function App() {
 
   function openPlatform(platform: string) {
     setPlatformFilter(platform)
-    setView('conversations')
-  }
-
-  function openTag(tag: string) {
-    setTagFilter(tag)
     setView('conversations')
   }
 
@@ -1092,9 +1049,7 @@ function App() {
             trendMode={trendMode}
             onTrendMode={setTrendMode}
             onPlatform={openPlatform}
-            tags={tags}
             projects={projects}
-            onTag={openTag}
             onProject={openProject}
             timeline={timeline}
             timelineGrain={timelineGrain}
@@ -1113,21 +1068,17 @@ function App() {
             hasMore={conversationHasMore}
             loadingMore={loadingMoreConversations}
             platformNames={platformNames}
-            tags={tags}
             projects={projects}
             query={query}
             platformFilter={platformFilter}
-            tagFilter={tagFilter}
             projectFilter={projectFilter}
             sort={sort}
             selectedId={selectedId}
             onQuery={setQuery}
             onPlatform={setPlatformFilter}
-            onTag={setTagFilter}
             onProject={setProjectFilter}
             onSort={setSort}
             onSelect={setSelectedId}
-            onTagOpen={openTag}
             onLoadMore={() => void loadMoreConversations()}
           />
         )}
@@ -1137,14 +1088,11 @@ function App() {
             results={searchResults}
             enhancedQuery={enhancedQuery}
             platformNames={platformNames}
-            tags={tags}
             projects={projects}
             platformFilter={platformFilter}
-            tagFilter={tagFilter}
             projectFilter={projectFilter}
             onQuery={setEnhancedQuery}
             onPlatform={setPlatformFilter}
-            onTag={setTagFilter}
             onProject={setProjectFilter}
             onSearch={() => void runEnhancedSearch()}
             onSelect={setSelectedId}
@@ -1155,7 +1103,6 @@ function App() {
           <SettingsView
             appSettings={appSettings}
             dataQuality={dataQuality}
-            tagRules={tagRules}
             projectRules={projectRules}
             ruleApplyResult={ruleApplyResult}
             debugSnapshot={debugSnapshot}
@@ -1166,8 +1113,8 @@ function App() {
             onRefreshDebug={() => void loadDebugSnapshot()}
             onRefreshDataQuality={() => void loadDataQuality()}
             onRepairMojibake={(dryRun) => void repairMojibake(dryRun)}
-            onSaveRules={(nextTagRules, nextProjectRules) => void saveRules(nextTagRules, nextProjectRules)}
-            onApplyRules={(overwriteTags, overwriteProject) => void applyRules(overwriteTags, overwriteProject)}
+            onSaveRules={(nextProjectRules) => void saveRules(nextProjectRules)}
+            onApplyRules={(overwriteProject) => void applyRules(overwriteProject)}
             onSavePreferences={(value) => void saveAppPreferences(value)}
           />
         )}
@@ -1223,9 +1170,7 @@ function ReviewView({
   trendMode,
   onTrendMode,
   onPlatform,
-  tags,
   projects,
-  onTag,
   onProject,
   timeline,
   timelineGrain,
@@ -1243,9 +1188,7 @@ function ReviewView({
   trendMode: '7d' | '30d' | '12m'
   onTrendMode: (mode: '7d' | '30d' | '12m') => void
   onPlatform: (platform: string) => void
-  tags: TagStat[]
   projects: ProjectSummary[]
-  onTag: (tag: string) => void
   onProject: (project: string) => void
   timeline: TimelineItem[]
   timelineGrain: 'day' | 'week' | 'month'
@@ -1278,8 +1221,6 @@ function ReviewView({
             trendMode={trendMode}
             onTrendMode={onTrendMode}
             onPlatform={onPlatform}
-            tags={tags.slice(0, 10)}
-            onTag={onTag}
             projects={projects.slice(0, 6)}
             onProject={onProject}
           />
@@ -1293,7 +1234,6 @@ function ReviewView({
           onGrain={onTimelineGrain}
           onSelect={onSelect}
           onProject={onProject}
-          onTag={onTag}
         />
       )}
       {tab === 'reports' && (
@@ -1310,8 +1250,6 @@ function DashboardView({
   trendMode,
   onTrendMode,
   onPlatform,
-  tags,
-  onTag,
   projects,
   onProject,
 }: {
@@ -1321,8 +1259,6 @@ function DashboardView({
   trendMode: '7d' | '30d' | '12m'
   onTrendMode: (mode: '7d' | '30d' | '12m') => void
   onPlatform: (platform: string) => void
-  tags: TagStat[]
-  onTag: (tag: string) => void
   projects: ProjectSummary[]
   onProject: (project: string) => void
 }) {
@@ -1378,20 +1314,6 @@ function DashboardView({
                 <p className="muted">导入对话后会显示各平台使用量。</p>
               )}
             </Panel>
-            <Panel title="高频标签">
-              {tags.length ? (
-                <div className="tag-cloud">
-                  {tags.map((item) => (
-                    <button type="button" key={item.tag} onClick={() => onTag(item.tag)}>
-                      {item.tag}
-                      <span>{item.conversation_count}</span>
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <p className="muted">标签规则命中后会显示高频主题。</p>
-              )}
-            </Panel>
             <Panel title="项目">
               <div className="compact-list">
                 {projects.length ? (
@@ -1444,21 +1366,17 @@ function ConversationWorkspace({
   hasMore,
   loadingMore,
   platformNames,
-  tags,
   projects,
   query,
   platformFilter,
-  tagFilter,
   projectFilter,
   sort,
   selectedId,
   onQuery,
   onPlatform,
-  onTag,
   onProject,
   onSort,
   onSelect,
-  onTagOpen,
   onLoadMore,
 }: {
   conversations: ConversationListItem[]
@@ -1466,21 +1384,17 @@ function ConversationWorkspace({
   hasMore: boolean
   loadingMore: boolean
   platformNames: string[]
-  tags: TagStat[]
   projects: ProjectSummary[]
   query: string
   platformFilter: string
-  tagFilter: string
   projectFilter: string
   sort: string
   selectedId: number | null
   onQuery: (value: string) => void
   onPlatform: (value: string) => void
-  onTag: (value: string) => void
   onProject: (value: string) => void
   onSort: (value: string) => void
   onSelect: (id: number) => void
-  onTagOpen: (tag: string) => void
   onLoadMore: () => void
 }) {
   return (
@@ -1498,14 +1412,6 @@ function ConversationWorkspace({
           {platformNames.map((platform) => (
             <option key={platform} value={platform}>
               {platform}
-            </option>
-          ))}
-        </select>
-        <select value={tagFilter} onChange={(event) => onTag(event.target.value)}>
-          <option value="">全部标签</option>
-          {tags.map((tag) => (
-            <option key={tag.tag} value={tag.tag}>
-              {tag.tag}
             </option>
           ))}
         </select>
@@ -1533,7 +1439,6 @@ function ConversationWorkspace({
         query={query}
         selectedId={selectedId}
         onSelect={onSelect}
-        onTag={onTagOpen}
         onLoadMore={onLoadMore}
       />
     </section>
@@ -1548,7 +1453,6 @@ function ConversationList({
   query,
   selectedId,
   onSelect,
-  onTag,
   onLoadMore,
 }: {
   conversations: ConversationListItem[]
@@ -1558,7 +1462,6 @@ function ConversationList({
   query: string
   selectedId: number | null
   onSelect: (id: number) => void
-  onTag: (tag: string) => void
   onLoadMore: () => void
 }) {
   if (!conversations.length) return <EmptyState title="没有匹配对话" body="换一个关键词，或者清空平台、标签和项目筛选。" />
@@ -1585,13 +1488,6 @@ function ConversationList({
               <span>{item.project || '未归档'}</span>
               <span>{formatDate(item.updated_at ?? item.created_at ?? item.imported_at)}</span>
             </div>
-            <div className="tags">
-              {item.tags.slice(0, 5).map((tag) => (
-                <button type="button" key={tag} onClick={() => onTag(tag)}>
-                  {tag}
-                </button>
-              ))}
-            </div>
           </article>
         ))}
       </div>
@@ -1605,14 +1501,12 @@ function TimelineView({
   onGrain,
   onSelect,
   onProject,
-  onTag,
 }: {
   timeline: TimelineItem[]
   grain: 'day' | 'week' | 'month'
   onGrain: (value: 'day' | 'week' | 'month') => void
   onSelect: (id: number) => void
   onProject: (project: string) => void
-  onTag: (tag: string) => void
 }) {
   return (
     <section className="page-grid">
@@ -1650,11 +1544,6 @@ function TimelineView({
                     {project}
                   </button>
                 ))}
-                {item.top_tags.map((tag) => (
-                  <button type="button" key={tag} onClick={() => onTag(tag)}>
-                    {tag}
-                  </button>
-                ))}
               </div>
               <div className="timeline-conversations">
                 {item.conversations.map((conversation) => (
@@ -1679,14 +1568,11 @@ function EnhancedSearchView({
   results,
   enhancedQuery,
   platformNames,
-  tags,
   projects,
   platformFilter,
-  tagFilter,
   projectFilter,
   onQuery,
   onPlatform,
-  onTag,
   onProject,
   onSearch,
   onSelect,
@@ -1694,14 +1580,11 @@ function EnhancedSearchView({
   results: EnhancedSearchResult[]
   enhancedQuery: string
   platformNames: string[]
-  tags: TagStat[]
   projects: ProjectSummary[]
   platformFilter: string
-  tagFilter: string
   projectFilter: string
   onQuery: (value: string) => void
   onPlatform: (value: string) => void
-  onTag: (value: string) => void
   onProject: (value: string) => void
   onSearch: () => void
   onSelect: (id: number) => void
@@ -1724,14 +1607,6 @@ function EnhancedSearchView({
           {platformNames.map((platform) => (
             <option key={platform} value={platform}>
               {platform}
-            </option>
-          ))}
-        </select>
-        <select value={tagFilter} onChange={(event) => onTag(event.target.value)}>
-          <option value="">全部标签</option>
-          {tags.map((tag) => (
-            <option key={tag.tag} value={tag.tag}>
-              {tag.tag}
             </option>
           ))}
         </select>
@@ -1771,11 +1646,6 @@ function SearchResultList({ results, query, onSelect }: { results: EnhancedSearc
             <p>{highlight(item.snippet, query)}</p>
             <small>{item.platform} / {item.project || '未归档'} / {formatDate(item.updated_at ?? item.created_at)}</small>
           </button>
-          <div className="tags">
-            {item.tags.slice(0, 5).map((tag) => (
-              <span key={tag}>{tag}</span>
-            ))}
-          </div>
         </article>
       ))}
     </div>
@@ -1785,7 +1655,6 @@ function SearchResultList({ results, query, onSelect }: { results: EnhancedSearc
 function SettingsView({
   appSettings,
   dataQuality,
-  tagRules,
   projectRules,
   ruleApplyResult,
   debugSnapshot,
@@ -1802,7 +1671,6 @@ function SettingsView({
 }: {
   appSettings: AppSettings | null
   dataQuality: DataQualityReport | null
-  tagRules: TagRule[]
   projectRules: ProjectRule[]
   ruleApplyResult: RuleApplyResponse | null
   debugSnapshot: DebugSnapshot | null
@@ -1813,22 +1681,16 @@ function SettingsView({
   onRefreshDebug: () => void
   onRefreshDataQuality: () => void
   onRepairMojibake: (dryRun: boolean) => void
-  onSaveRules: (tagRules: TagRule[], projectRules: ProjectRule[]) => void
-  onApplyRules: (overwriteTags: boolean, overwriteProject: boolean) => void
+  onSaveRules: (projectRules: ProjectRule[]) => void
+  onApplyRules: (overwriteProject: boolean) => void
   onSavePreferences: (value: AppPreferences) => void
 }) {
-  const [tagRuleDrafts, setTagRuleDrafts] = useState<TagRule[]>([])
   const [projectRuleDrafts, setProjectRuleDrafts] = useState<ProjectRule[]>([])
-  const [overwriteTags, setOverwriteTags] = useState(false)
   const [overwriteProject, setOverwriteProject] = useState(false)
   const [showDebug, setShowDebug] = useState(false)
   const [privacyLocalFirst, setPrivacyLocalFirst] = useState(true)
   const [backupReminderEnabled, setBackupReminderEnabled] = useState(true)
   const [autoWeeklyReport, setAutoWeeklyReport] = useState(false)
-
-  useEffect(() => {
-    setTagRuleDrafts(tagRules)
-  }, [tagRules])
 
   useEffect(() => {
     setProjectRuleDrafts(projectRules)
@@ -1842,13 +1704,10 @@ function SettingsView({
   }, [appSettings])
 
   function saveRuleDrafts() {
-    const nextTagRules = tagRuleDrafts
-      .map((rule) => ({ tag: rule.tag.trim(), keywords: cleanKeywordList(rule.keywords) }))
-      .filter((rule) => rule.tag)
     const nextProjectRules = projectRuleDrafts
       .map((rule) => ({ project: rule.project.trim(), keywords: cleanKeywordList(rule.keywords) }))
       .filter((rule) => rule.project)
-    onSaveRules(nextTagRules, nextProjectRules)
+    onSaveRules(nextProjectRules)
   }
 
   function savePreferences() {
@@ -1951,10 +1810,10 @@ function SettingsView({
           )}
         </Panel>
         <Panel
-          title="规则管理"
+          title="项目归档规则"
           action={
             <div className="panel-actions">
-              <button className="secondary compact-button" type="button" onClick={() => onApplyRules(overwriteTags, overwriteProject)} disabled={applyingRules}>
+              <button className="secondary compact-button" type="button" onClick={() => onApplyRules(overwriteProject)} disabled={applyingRules}>
                 {applyingRules ? '应用中...' : '应用到已有对话'}
               </button>
               <button className="primary compact-button" type="button" onClick={saveRuleDrafts} disabled={savingRules}>
@@ -1965,10 +1824,6 @@ function SettingsView({
         >
           <div className="rule-toolbar">
             <label>
-              <input type="checkbox" checked={overwriteTags} onChange={(event) => setOverwriteTags(event.target.checked)} />
-              <span>覆盖已有标签</span>
-            </label>
-            <label>
               <input type="checkbox" checked={overwriteProject} onChange={(event) => setOverwriteProject(event.target.checked)} />
               <span>覆盖已有项目</span>
             </label>
@@ -1977,46 +1832,10 @@ function SettingsView({
             <div className="settings-readout">
               <span>扫描：{ruleApplyResult.scanned_conversations}</span>
               <span>更新会话：{ruleApplyResult.updated_conversations}</span>
-              <span>标签更新：{ruleApplyResult.updated_tags}</span>
               <span>项目更新：{ruleApplyResult.updated_projects}</span>
             </div>
           ) : null}
           <div className="rules-grid">
-            <section className="rule-editor">
-              <header>
-                <strong>标签规则</strong>
-                <button
-                  className="secondary compact-button"
-                  type="button"
-                  onClick={() => setTagRuleDrafts((current) => [...current, { tag: '', keywords: [] }])}
-                >
-                  新增
-                </button>
-              </header>
-              {tagRuleDrafts.map((rule, index) => (
-                <article key={`tag-rule-${index}`}>
-                  <input
-                    value={rule.tag}
-                    onChange={(event) =>
-                      setTagRuleDrafts((current) => current.map((item, itemIndex) => (itemIndex === index ? { ...item, tag: event.target.value } : item)))
-                    }
-                    placeholder="标签名"
-                  />
-                  <textarea
-                    value={keywordsToText(rule.keywords)}
-                    onChange={(event) =>
-                      setTagRuleDrafts((current) =>
-                        current.map((item, itemIndex) => (itemIndex === index ? { ...item, keywords: textToKeywords(event.target.value) } : item)),
-                      )
-                    }
-                    placeholder="关键词，用逗号或换行分隔"
-                  />
-                  <button className="secondary compact-button" type="button" onClick={() => setTagRuleDrafts((current) => current.filter((_item, itemIndex) => itemIndex !== index))}>
-                    删除
-                  </button>
-                </article>
-              ))}
-            </section>
             <section className="rule-editor">
               <header>
                 <strong>项目规则</strong>
@@ -2413,11 +2232,10 @@ function DetailView({
   projects: ProjectSummary[]
   onClose: () => void
   onAssignProject: (conversationId: number, project: string) => void
-  onSaveConversation: (conversationId: number, payload: { title: string; summary: string; tags: string[]; project: string }) => void
+  onSaveConversation: (conversationId: number, payload: { title: string; summary: string; project: string }) => void
 }) {
   const [titleInput, setTitleInput] = useState('')
   const [summaryInput, setSummaryInput] = useState('')
-  const [tagsInput, setTagsInput] = useState('')
   const [projectInput, setProjectInput] = useState('')
   const [showEdit, setShowEdit] = useState(false)
   const [showProcess, setShowProcess] = useState(false)
@@ -2431,7 +2249,6 @@ function DetailView({
   useEffect(() => {
     setTitleInput(detail?.title ?? '')
     setSummaryInput(detail?.summary ?? '')
-    setTagsInput((detail?.tags ?? []).join('，'))
     setProjectInput(detail?.project ?? '')
     setShowEdit(false)
     setShowProcess(false)
@@ -2476,13 +2293,8 @@ function DetailView({
         <div className="subhead-line">
           <span>{detail.source_type}</span>
           <span>项目：{detail.project || '未归档'}</span>
-          {detail.tags.slice(0, 6).map((tag) => (
-            <span className="subhead-tag" key={tag}>
-              {tag}
-            </span>
-          ))}
           <button className="linklike" type="button" onClick={() => setShowEdit((current) => !current)}>
-            {showEdit ? '收起编辑' : '编辑标题 / 标签 / 项目'}
+            {showEdit ? '收起编辑' : '编辑标题 / 摘要 / 项目'}
           </button>
         </div>
       </section>
@@ -2500,7 +2312,6 @@ function DetailView({
                 onSaveConversation(detail.id, {
                   title: titleInput,
                   summary: summaryInput,
-                  tags: splitMultivalue(tagsInput),
                   project: projectInput.trim(),
                 })
               }
@@ -2512,10 +2323,6 @@ function DetailView({
             <label>
               标题
               <input value={titleInput} onChange={(event) => setTitleInput(event.target.value)} />
-            </label>
-            <label>
-              标签
-              <input value={tagsInput} onChange={(event) => setTagsInput(event.target.value)} placeholder="用逗号或换行分隔" />
             </label>
             <label className="wide">
               摘要

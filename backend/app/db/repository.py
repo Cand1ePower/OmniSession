@@ -2844,12 +2844,9 @@ _KEYWORD_STOPWORDS = {
 
 
 def _top_keywords(rows: list[sqlite3.Row], *, limit: int = 12) -> list[tuple[str, int]]:
-    """高频主题词:标签(权重 2)+ 标题里的拉丁词。中文词依赖标签规则(FTS unicode61 不分中文词)。"""
+    """高频主题词:标题里的拉丁词(标签系统已下线,不再参与)。"""
     counts: dict[str, int] = {}
     for row in rows:
-        for tag in _json_list(row["tags_json"]):
-            if tag and tag != "其他":
-                counts[tag] = counts.get(tag, 0) + 2
         for token in re.findall(r"[A-Za-z][A-Za-z0-9_+.#-]{1,}", str(row["title"] or "")):
             word = token.casefold()
             if len(word) >= 3 and word not in _KEYWORD_STOPWORDS:
@@ -2881,7 +2878,6 @@ def _review_markdown(*, report_type: str, title: str, period_start: str, period_
         "## AI 使用总览",
         _counts_sentence("平台", stats["platform_counts"]),
         _counts_sentence("项目", stats["project_counts"]),
-        _counts_sentence("主题", stats["tag_counts"]),
         "",
         "## 平台环比",
     ]
@@ -2928,15 +2924,6 @@ def _review_markdown(*, report_type: str, title: str, period_start: str, period_
         for row in highlights["roundtrips"]:
             turns = min(row["user_message_count"] or 0, row["assistant_message_count"] or 0)
             lines.append(f"- 来回最多:[#{row['id']}] {row['title']}({turns} 轮往返)")
-
-    new_tags = stats.get("new_tags") or []
-    gone_tags = stats.get("gone_tags") or []
-    if new_tags or gone_tags:
-        lines.extend(["", "## 话题变化"])
-        if new_tags:
-            lines.append(f"- 新出现:{'、'.join(new_tags[:10])}")
-        if gone_tags:
-            lines.append(f"- 上期有、本期消失:{'、'.join(gone_tags[:10])}")
 
     lines.extend(["", "## 主要推进"])
     if rows:

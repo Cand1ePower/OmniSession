@@ -10,8 +10,8 @@ class Settings(BaseSettings):
     database_path: Path = Field(default=Path("data/conversations.sqlite3"))
     cors_origins: list[str] = Field(
         default_factory=lambda: [
-            "http://localhost:5173",
-            "http://127.0.0.1:5173",
+            "http://localhost:5273",
+            "http://127.0.0.1:5273",
             "http://localhost:8078",
             "http://127.0.0.1:8078",
         ]

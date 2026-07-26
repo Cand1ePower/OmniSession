@@ -184,12 +184,14 @@ def test_mojibake_data_quality_preview_and_repair(tmp_path: Path) -> None:
     assert client.get("/api/search", params={"q": "scan"}).json()[0]["title"] == "批量获取企业文档"
 
 
-def test_rule_settings_apply_to_imports_and_existing_conversations(tmp_path: Path) -> None:
+def test_rule_settings_apply_to_imports_and_existing_conversations(tmp_path: Path, monkeypatch) -> None:
+    # 标签系统已随产品决策下线(UI 摘除 + 端点降级),规则能力保留在进阶模式下验证。
+    monkeypatch.setattr(settings, "enable_advanced", True)
     settings.database_path = tmp_path / "rules.sqlite3"
     with get_connection(settings.database_path) as connection:
         init_db(connection)
 
-    client = TestClient(app)
+    client = TestClient(create_app())
     tag_rules = [
         {"tag": "本地规则标签", "keywords": ["AcmeMemory"]},
         {"tag": "代码调试", "keywords": ["traceback"]},
@@ -936,11 +938,10 @@ def test_review_report_v1_contains_statistics_sections(tmp_path: Path) -> None:
     assert response.status_code == 200
     markdown = response.json()["markdown"]
 
-    # 统计版复盘 v1 的六个板块全部存在。
-    for section in ("## 平台环比", "## 每日节奏", "## 活跃时段", "## 高频主题词", "## 亮点对话", "## 话题变化"):
+    # 统计版复盘的板块全部存在(话题变化已随标签系统下线)。
+    for section in ("## 平台环比", "## 每日节奏", "## 活跃时段", "## 高频主题词", "## 亮点对话"):
         assert section in markdown, f"missing section {section}"
     assert "周报 pipeline 设计" in markdown  # 亮点对话:最长
-    assert "生活" in markdown  # 上周有、本周消失的话题
     # 没配置 LLM key:不出现叙事段落。
     assert "## AI 叙事总结" not in markdown
     stats = response.json()["stats"]

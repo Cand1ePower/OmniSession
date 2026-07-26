@@ -730,7 +730,7 @@ def dashboard() -> DashboardResponse:
     )
 
 
-@router.get("/tags", response_model=list[TagStat])
+@advanced_router.get("/tags", response_model=list[TagStat])
 def tags() -> list[TagStat]:
     with get_connection() as connection:
         stats = tag_statistics(connection)
@@ -1297,14 +1297,14 @@ def validate_embedding_settings() -> ConfigValidationResponse:
     return ConfigValidationResponse(ok=True, provider=provider.name, model=provider.model, message="Embedding config is complete")
 
 
-@router.get("/settings/tag-rules", response_model=list[TagRuleItem])
+@advanced_router.get("/settings/tag-rules", response_model=list[TagRuleItem])
 def read_tag_rules() -> list[TagRuleItem]:
     with get_connection() as connection:
         rules = get_tag_rules(connection)
     return [TagRuleItem(**rule) for rule in rules]
 
 
-@router.put("/settings/tag-rules", response_model=list[TagRuleItem])
+@advanced_router.put("/settings/tag-rules", response_model=list[TagRuleItem])
 def write_tag_rules(payload: list[TagRuleItem]) -> list[TagRuleItem]:
     with transaction() as connection:
         rules = save_tag_rules(connection, rules=[item.model_dump() for item in payload])

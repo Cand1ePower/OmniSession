@@ -6,11 +6,11 @@
 
 界面收敛为五个入口：
 
-- **搜索**（默认首屏）：关键词全文检索（FTS5），支持平台 / 标签 / 项目过滤。
-- **对话库**：统一对话列表，支持搜索、过滤、排序、分页；详情页可查看消息流、手动修正标题 / 标签 / 摘要、设置项目归属、导出 Markdown。
+- **搜索**（默认首屏）：关键词全文检索（FTS5），支持平台 / 项目过滤。
+- **对话库**：统一对话列表，支持搜索、过滤、排序、分页；详情页可查看消息流、手动修正标题 / 摘要、设置项目归属、导出 Markdown。
 - **回顾**：概览（平台分布、活跃趋势）/ 时间线 / 报告（纯 SQL 统计生成的日报 / 周报 / 月报）三个子页签。
 - **导入与备份**：各平台导入入口 + 数据库备份导出 / 恢复。
-- **设置**：应用偏好、数据质量修复、标签 / 项目规则、调试信息。
+- **设置**：应用偏好、数据质量修复、项目归档规则、调试信息。
 
 支持的导入来源：
 
@@ -101,7 +101,7 @@ The desktop app expects the backend at `http://127.0.0.1:8000/api`. Override wit
 - `GET /api/conversations`、`GET /api/conversations/page`、`GET /api/conversations/{id}`、`PATCH /api/conversations/{id}`、`PATCH /api/conversations/{id}/project`、`DELETE /api/conversations/{id}`、`DELETE /api/conversations?source=...`、`POST /api/conversations/delete`
 - `GET /api/search`、`GET /api/search/enhanced`
 - `GET /api/dashboard`、`GET /api/timeline`、`GET /api/reports`、`POST /api/reports/generate`、`GET /api/reports/{id}/markdown`
-- `GET /api/tags`、`GET /api/projects`、`POST /api/projects`、`GET /api/projects/{name}`
+- `GET /api/projects`、`POST /api/projects`、`GET /api/projects/{name}`
 - `GET /api/data-quality/mojibake`、`POST /api/data-quality/mojibake/repair`
 - `GET/PUT /api/settings/*`（app、preferences、tag-rules、project-rules、llm、embedding 等）
 - `GET /api/backup/info`、`GET /api/backup/export`、`POST /api/backup/restore`
