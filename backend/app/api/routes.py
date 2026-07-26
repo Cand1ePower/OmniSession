@@ -69,6 +69,7 @@ from app.db.repository import (
     save_tag_rules,
     search_messages,
     semantic_search,
+    source_sync_status,
     similar_conversations,
     rebuild_embedding_index,
     tag_statistics,
@@ -137,6 +138,7 @@ from app.models.schemas import (
     RuleApplyResponse,
     SearchResult,
     SemanticSearchResult,
+    SourceSyncStatus,
     TagStat,
     TagRuleItem,
     TimelineItem,
@@ -315,6 +317,13 @@ def _persist_parse_result(
             source_id=source_id,
         )
         return get_import_task(connection, task_id)
+
+
+@router.get("/sources/status", response_model=list[SourceSyncStatus])
+def sources_status() -> list[SourceSyncStatus]:
+    with get_connection() as connection:
+        rows = source_sync_status(connection)
+    return [SourceSyncStatus(**row) for row in rows]
 
 
 @router.get("/imports/{task_id}", response_model=ImportTaskResponse)

@@ -169,6 +169,17 @@ class PlatformStat(BaseModel):
     last_used_at: str | None = None
 
 
+class SourceSyncStatus(BaseModel):
+    kind: str
+    last_sync_at: str | None = None
+    last_sync_status: str | None = None
+    last_imported_items: int = 0
+    last_skipped_items: int = 0
+    conversation_count: int = 0
+    last_imported_at: str | None = None
+    days_since_sync: int | None = None
+
+
 class TimeTrendPoint(BaseModel):
     period: str
     conversation_count: int
