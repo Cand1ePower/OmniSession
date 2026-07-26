@@ -720,6 +720,89 @@ def test_tags_projects_analysis_queue_prompts_and_llm_settings(tmp_path: Path, m
     assert conversation_id in {item["id"] for item in restored}
 
 
+def _write_codex_session(path: Path, *, extra_message: str | None = None) -> None:
+    lines = [
+        json.dumps(
+            {
+                "timestamp": "2026-06-27T01:00:00Z",
+                "type": "session_meta",
+                "payload": {"id": "codex-auto-1", "cwd": "Y:\\LLM", "model": "gpt-5"},
+            }
+        ),
+        json.dumps(
+            {
+                "timestamp": "2026-06-27T01:01:00Z",
+                "type": "response_item",
+                "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "自动重扫测试"}]},
+            },
+            ensure_ascii=False,
+        ),
+    ]
+    if extra_message:
+        lines.append(
+            json.dumps(
+                {
+                    "timestamp": "2026-06-27T01:02:00Z",
+                    "type": "response_item",
+                    "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": extra_message}]},
+                },
+                ensure_ascii=False,
+            )
+        )
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def test_auto_rescan_detects_changes_incrementally(tmp_path: Path, monkeypatch) -> None:
+    from app.core import auto_rescan
+
+    settings.database_path = tmp_path / "auto-rescan.sqlite3"
+    with get_connection(settings.database_path) as connection:
+        init_db(connection)
+
+    codex_dir = tmp_path / "codex-sessions"
+    codex_dir.mkdir()
+    session = codex_dir / "session.jsonl"
+    _write_codex_session(session)
+
+    # 隔离模块级状态,避免污染其他测试。
+    monkeypatch.setitem(auto_rescan._state, "sources", {})
+    dirs = {"codex": codex_dir}
+
+    # 第一轮:无历史指纹 → 必然重扫(等价于启动时自动重扫)。
+    first = auto_rescan.check_and_rescan_once(dirs)
+    assert first[0]["changed"] is True
+    assert first[0]["status"] == "success"
+    assert first[0]["imported_items"] == 1
+
+    # 第二轮:目录没变 → 跳过,不产生新导入任务。
+    second = auto_rescan.check_and_rescan_once(dirs)
+    assert second[0]["changed"] is False
+    assert second[0]["status"] == "unchanged"
+
+    # 文件追加内容 → 指纹变化 → 重扫,同一会话被替换而不是重复。
+    _write_codex_session(session, extra_message="新增回复")
+    third = auto_rescan.check_and_rescan_once(dirs)
+    assert third[0]["changed"] is True
+    assert third[0]["status"] == "success"
+
+    client = TestClient(app)
+    conversations = client.get("/api/conversations").json()
+    assert len(conversations) == 1
+    assert conversations[0]["message_count"] == 2
+
+    # 缺失目录:标记 missing,不报错。
+    missing = auto_rescan.check_and_rescan_once({"claude_code": tmp_path / "not-there"})
+    assert missing[0]["exists"] is False
+    assert missing[0]["status"] == "missing"
+
+    status_response = client.get("/api/imports/auto-rescan/status")
+    assert status_response.status_code == 200
+    body = status_response.json()
+    assert body["interval_seconds"] >= 1
+    kinds = {source["kind"] for source in body["sources"]}
+    assert {"codex", "claude_code"} <= kinds
+
+
 def test_agent_rescan_replaces_existing_conversation(tmp_path: Path) -> None:
     settings.database_path = tmp_path / "replace.sqlite3"
     with get_connection(settings.database_path) as connection:
