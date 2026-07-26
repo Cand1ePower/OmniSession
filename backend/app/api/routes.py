@@ -81,6 +81,7 @@ from app.db.repository import (
     update_conversation_fields,
     update_todo_item,
 )
+from app.core import auto_rescan
 from app.core.llm_provider import LLMProviderError, build_llm_provider
 from app.core.embedding_provider import EmbeddingProviderError, build_embedding_provider
 from app.core.normalize import normalize_conversation
@@ -88,6 +89,7 @@ from app.importers.agent_logs import AgentLogImportError, parse_agent_logs
 from app.importers.chatgpt import ChatGPTImportError, parse_chatgpt_export
 from app.importers.vendor_files import VendorImportError, parse_vendor_export
 from app.models.schemas import (
+    AutoRescanStatus,
     ConversationDetail,
     ConversationAnalysis,
     ConversationAnalysisUpdateRequest,
@@ -200,6 +202,11 @@ def scan_codex(path: str | None = Query(default=None)) -> ImportTaskResponse:
 def scan_claude_code(path: str | None = Query(default=None)) -> ImportTaskResponse:
     scan_path = Path(path).expanduser() if path else Path.home() / ".claude" / "projects"
     return _scan_agent_logs(kind="claude_code", path=scan_path)
+
+
+@router.get("/imports/auto-rescan/status", response_model=AutoRescanStatus)
+def auto_rescan_status() -> AutoRescanStatus:
+    return AutoRescanStatus(**auto_rescan.get_status())
 
 
 async def _import_uploaded_file(file: UploadFile, *, kind: str) -> ImportTaskResponse:

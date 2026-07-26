@@ -19,6 +19,27 @@ class ImportTaskResponse(BaseModel):
     error_message: str | None = None
 
 
+class AutoRescanSource(BaseModel):
+    kind: str
+    root: str
+    exists: bool
+    status: str = "pending"
+    changed: bool = False
+    checked_at: str | None = None
+    task_id: int | None = None
+    imported_items: int = 0
+    skipped_items: int = 0
+    error: str | None = None
+
+
+class AutoRescanStatus(BaseModel):
+    enabled: bool
+    running: bool
+    interval_seconds: int
+    last_run_at: str | None = None
+    sources: list[AutoRescanSource] = Field(default_factory=list)
+
+
 class ConversationListItem(BaseModel):
     id: int
     source_kind: str

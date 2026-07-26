@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import advanced_router, router
 from app.config import settings
+from app.core import auto_rescan
 from app.db.connection import get_connection
 from app.db.schema import init_db
 
@@ -16,7 +17,10 @@ from app.db.schema import init_db
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     with get_connection() as connection:
         init_db(connection)
+    if settings.auto_rescan_enabled:
+        auto_rescan.start()
     yield
+    auto_rescan.stop()
 
 
 def create_app() -> FastAPI:
