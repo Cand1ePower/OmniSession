@@ -1,80 +1,110 @@
-// DeepSeek 导出自动化:自动完成"设置 → 数据 → 导出数据 → 确认"。
-// DeepSeek 的导出是直接下载(不发邮件),ZIP 落地后应用的下载目录监听会自动导入——全程无需手动。
-// DOM 结构可能随版本变化:每一步按钮都按多语言候选文案匹配,失败会把原因回报到应用面板。
+// DeepSeek 导出自动化(带悬浮状态窗):
+// 「侧栏个人入口(头像,无文字)→ 系统设置 → 数据 → 导出数据 → 确认」。
+// 设置入口可能是无文字的头像按钮,按 aria/title/头像启发式多路查找。
+// 每一步显示在右下角 HUD;失败原因回报应用面板,并把页面可点文案打进控制台。
 
 ;(() => {
   const PLATFORM = 'deepseek'
   const POLL_INTERVAL_MS = 30000
   let running = false
 
+  const { visible, sleep, findTextNode, buttonNearLabel, findClickable, findByAria, waitFor, realClick, visibleClickableTexts } = AIMemDom
+
   function backend(path, method, body) {
     return chrome.runtime.sendMessage({ type: 'backend', path, method: method || 'GET', body })
-  }
-
-  function sleep(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms))
   }
 
   function log(...args) {
     console.info('[AI 对话记忆 Sync]', ...args)
   }
 
-  function visible(el) {
-    if (!el) return false
-    const rect = el.getBoundingClientRect()
-    return rect.width > 0 && rect.height > 0
+  // 侧栏底部的头像入口:img 或圆形元素,位于视口左侧下半部。
+  function findSidebarAvatar() {
+    const images = Array.from(document.querySelectorAll('img')).filter(visible)
+    const candidates = images.filter((img) => {
+      const rect = img.getBoundingClientRect()
+      return rect.left < 320 && rect.top > window.innerHeight * 0.5 && rect.width <= 48 && rect.height <= 48
+    })
+    if (!candidates.length) return null
+    const img = candidates[candidates.length - 1]
+    return img.closest('button, [role="button"], a, div') || img
   }
 
-  function findClickable(candidates) {
-    // DeepSeek 大量用 div 当按钮,放宽到常见可点元素 + 短文本节点。
-    const nodes = document.querySelectorAll('button, [role="button"], [role="menuitem"], [role="tab"], a, div, span')
-    for (const node of nodes) {
-      const text = (node.textContent || '').trim()
-      if (!text || text.length > 24 || !visible(node)) continue
-      if (candidates.some((candidate) => text === candidate)) return node
-      if (candidates.some((candidate) => text.includes(candidate) && text.length <= candidate.length + 6)) return node
+  async function openSettingsEntry() {
+    // 1) 直接可见的「设置」字样
+    let entry = findClickable(['系统设置', '设置', 'Settings'], { allowLoose: true })
+    if (entry) {
+      realClick(entry)
+      return
     }
-    return null
-  }
-
-  async function waitAndClick(candidates, timeoutMs, description) {
-    const deadline = Date.now() + timeoutMs
-    while (Date.now() < deadline) {
-      const node = findClickable(candidates)
-      if (node) {
-        node.click()
-        log(`已点击:${description}`)
-        return true
-      }
-      await sleep(400)
+    // 2) aria-label / title
+    entry = findByAria(['设置', 'Settings', '个人', 'Profile', 'profile', 'setting'])
+    if (entry) {
+      realClick(entry)
+      await sleep(700)
+      const menuItem = findClickable(['系统设置', '设置', 'Settings'], { allowLoose: true })
+      if (menuItem) realClick(menuItem)
+      return
     }
-    throw new Error(`没找到「${description}」入口(界面可能改版,请手动导出一次)`)
+    // 3) 侧栏头像 → 弹出菜单 → 系统设置
+    const avatar = findSidebarAvatar()
+    if (!avatar) {
+      throw new Error(`没找到设置入口(设置文字/aria 标签/侧栏头像都没匹配)。可见按钮:${visibleClickableTexts(20).join(' | ')}`)
+    }
+    realClick(avatar)
+    const menuItem = await waitFor(() => findClickable(['系统设置', '设置', 'Settings'], { allowLoose: true }), 5000)
+    if (!menuItem) {
+      throw new Error(`点开了侧栏入口但菜单里没找到「系统设置」。可见按钮:${visibleClickableTexts(20).join(' | ')}`)
+    }
+    realClick(menuItem)
   }
 
   async function runExport(task) {
+    AIMemHud.start()
+    AIMemHud.step('found', `发现导出任务 #${task.id}(DeepSeek)`, 'done')
     await backend(`/extension/export-tasks/${task.id}/status`, 'POST', { status: 'running' })
     try {
-      await waitAndClick(['设置', 'Settings', '系统设置'], 10000, '设置')
+      AIMemHud.step('settings', '正在打开设置…', 'doing')
+      await openSettingsEntry()
       await sleep(900)
-      await waitAndClick(['数据', 'Data', '数据管理'], 8000, '数据')
+      AIMemHud.step('settings', '设置已打开', 'done')
+
+      AIMemHud.step('tab', '正在切到「数据」页…', 'doing')
+      const dataTab = await waitFor(() => findClickable(['数据', '数据管理', 'Data'], { allowLoose: true }), 8000)
+      if (!dataTab) throw new Error(`设置里没找到「数据」页签。可见按钮:${visibleClickableTexts(20).join(' | ')}`)
+      realClick(dataTab)
       await sleep(700)
-      await waitAndClick(['导出数据', '导出所有数据', 'Export data', '导出'], 8000, '导出数据')
-      await sleep(700)
+      AIMemHud.step('tab', '已进入「数据」页', 'done')
+
+      AIMemHud.step('export', '正在点击「导出数据」…', 'doing')
+      // 标签行 → 行内按钮;找不到标签就直接找导出按钮。
+      const label = findTextNode(['导出数据', '导出所有数据', 'Export data'])
+      let exportButton = label ? buttonNearLabel(label, { buttonTexts: ['导出', 'Export'] }) : null
+      if (!exportButton) exportButton = findClickable(['导出数据', '导出所有数据', 'Export data', '导出'], { allowLoose: true })
+      if (!exportButton) throw new Error(`没找到「导出数据」按钮。可见按钮:${visibleClickableTexts(20).join(' | ')}`)
+      realClick(exportButton)
+      AIMemHud.step('export', '已点击「导出数据」', 'done')
+      await sleep(800)
+
       // 部分版本有确认弹窗,没有也不算失败。
-      try {
-        await waitAndClick(['确认', '确定', 'Confirm', 'OK'], 4000, '确认')
-      } catch {
-        log('没有确认弹窗,视为已直接开始导出')
+      const confirm = await waitFor(() => findClickable(['确认', '确定', 'Confirm', 'OK']), 4000)
+      if (confirm) {
+        realClick(confirm)
+        AIMemHud.step('confirm', '已确认', 'done')
       }
+
+      AIMemHud.finishOk('已触发导出。文件下载完成后,应用会自动导入(下载目录监听),无需其他操作。')
       await backend(`/extension/export-tasks/${task.id}/status`, 'POST', {
         status: 'done',
-        error_message: '已触发导出;文件下载完成后应用会自动导入(下载目录监听)。',
+        error_message: '已触发导出;文件下载完成后自动导入。',
       })
     } catch (error) {
       log('导出自动化失败:', error)
+      log('页面可见按钮:', visibleClickableTexts(40))
+      AIMemHud.finishError(`失败:${String(error).slice(0, 140)}`, () => void runExport(task))
       await backend(`/extension/export-tasks/${task.id}/status`, 'POST', {
         status: 'failed',
-        error_message: String(error),
+        error_message: String(error).slice(0, 500),
       })
     }
   }
@@ -85,7 +115,6 @@
     try {
       const response = await backend(`/extension/export-tasks?platform=${PLATFORM}`)
       if (response.ok && response.data && response.data.task) {
-        log(`发现导出任务 #${response.data.task.id}`)
         await runExport(response.data.task)
       }
     } catch (error) {
