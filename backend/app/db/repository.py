@@ -2221,6 +2221,128 @@ def save_app_preferences(connection: sqlite3.Connection, *, value: dict) -> dict
     return to_store
 
 
+# --- 浏览器扩展(Phase 4):token 配对 + 同步任务 + 增量游标 ---
+
+def get_extension_token(connection: sqlite3.Connection) -> str | None:
+    row = connection.execute("SELECT value_json FROM app_settings WHERE key = 'extension_token'").fetchone()
+    if row is None:
+        return None
+    try:
+        value = json.loads(row["value_json"] or "{}")
+    except json.JSONDecodeError:
+        return None
+    token = str(value.get("token") or "")
+    return token or None
+
+
+def set_extension_token(connection: sqlite3.Connection, token: str) -> None:
+    connection.execute(
+        """
+        INSERT INTO app_settings(key, value_json, updated_at)
+        VALUES ('extension_token', ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = CURRENT_TIMESTAMP
+        """,
+        (_json({"token": token}),),
+    )
+
+
+def get_extension_cursors(connection: sqlite3.Connection) -> dict[str, str]:
+    row = connection.execute("SELECT value_json FROM app_settings WHERE key = 'extension_cursors'").fetchone()
+    if row is None:
+        return {}
+    try:
+        value = json.loads(row["value_json"] or "{}")
+    except json.JSONDecodeError:
+        return {}
+    return {str(key): str(item) for key, item in value.items()} if isinstance(value, dict) else {}
+
+
+def set_extension_cursor(connection: sqlite3.Connection, *, platform: str, cursor: str) -> None:
+    cursors = get_extension_cursors(connection)
+    cursors[platform] = cursor
+    connection.execute(
+        """
+        INSERT INTO app_settings(key, value_json, updated_at)
+        VALUES ('extension_cursors', ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = CURRENT_TIMESTAMP
+        """,
+        (_json(cursors),),
+    )
+
+
+def create_extension_sync_request(connection: sqlite3.Connection, *, platform: str) -> sqlite3.Row:
+    """登记同步任务;同平台已有 pending/running 的直接复用,避免重复排队。"""
+    existing = connection.execute(
+        "SELECT * FROM extension_sync_requests WHERE platform = ? AND status IN ('pending', 'running') ORDER BY id LIMIT 1",
+        (platform,),
+    ).fetchone()
+    if existing is not None:
+        return existing
+    cursor = get_extension_cursors(connection).get(platform)
+    connection.execute(
+        "INSERT INTO extension_sync_requests(platform, status, cursor_before) VALUES (?, 'pending', ?)",
+        (platform, cursor),
+    )
+    row = connection.execute(
+        "SELECT * FROM extension_sync_requests WHERE platform = ? AND status = 'pending' ORDER BY id DESC LIMIT 1",
+        (platform,),
+    ).fetchone()
+    if row is None:
+        raise RuntimeError("extension sync request was not created")
+    return row
+
+
+def next_pending_extension_request(connection: sqlite3.Connection, *, platform: str) -> sqlite3.Row | None:
+    return connection.execute(
+        "SELECT * FROM extension_sync_requests WHERE platform = ? AND status IN ('pending', 'running') ORDER BY id LIMIT 1",
+        (platform,),
+    ).fetchone()
+
+
+def get_extension_sync_request(connection: sqlite3.Connection, request_id: int) -> sqlite3.Row | None:
+    return connection.execute("SELECT * FROM extension_sync_requests WHERE id = ?", (request_id,)).fetchone()
+
+
+def update_extension_sync_request(
+    connection: sqlite3.Connection,
+    request_id: int,
+    *,
+    status: str | None = None,
+    cursor_after: str | None = None,
+    add_imported: int = 0,
+    add_skipped: int = 0,
+    error_message: str | None = None,
+) -> None:
+    sets = ["updated_at = CURRENT_TIMESTAMP"]
+    params: list[object] = []
+    if status is not None:
+        sets.append("status = ?")
+        params.append(status)
+    if cursor_after is not None:
+        sets.append("cursor_after = ?")
+        params.append(cursor_after)
+    if add_imported:
+        sets.append("imported_items = imported_items + ?")
+        params.append(add_imported)
+    if add_skipped:
+        sets.append("skipped_items = skipped_items + ?")
+        params.append(add_skipped)
+    if error_message is not None:
+        sets.append("error_message = ?")
+        params.append(error_message)
+    params.append(request_id)
+    connection.execute(f"UPDATE extension_sync_requests SET {', '.join(sets)} WHERE id = ?", params)
+
+
+def list_extension_sync_requests(connection: sqlite3.Connection, *, limit: int = 10) -> list[sqlite3.Row]:
+    return list(
+        connection.execute(
+            "SELECT * FROM extension_sync_requests ORDER BY id DESC LIMIT ?",
+            (limit,),
+        )
+    )
+
+
 def get_tag_rules(connection: sqlite3.Connection) -> list[dict]:
     row = connection.execute("SELECT value_json FROM app_settings WHERE key = 'tag_rules'").fetchone()
     if row is None:

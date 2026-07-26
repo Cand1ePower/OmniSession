@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "AI 对话记忆 Sync",
+  "version": "0.1.0",
+  "description": "按需增量拉取 ChatGPT 对话到本地 AI 对话记忆应用(只读、限速、用户触发)。",
+  "permissions": ["storage", "activeTab"],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://chatgpt.com/*", "https://chat.openai.com/*"],
+      "js": ["content/chatgpt.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "AI 对话记忆 Sync"
+  }
+}

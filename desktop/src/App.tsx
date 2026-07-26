@@ -91,6 +91,26 @@ type SourceSyncStatus = {
   days_since_sync?: number | null
 }
 
+type ExtensionSyncRequest = {
+  id: number
+  platform: string
+  status: string
+  cursor_before?: string | null
+  cursor_after?: string | null
+  imported_items: number
+  skipped_items: number
+  error_message?: string | null
+  requested_at?: string | null
+  updated_at?: string | null
+}
+
+type ExtensionStatus = {
+  paired: boolean
+  token?: string | null
+  cursors: Record<string, string>
+  requests: ExtensionSyncRequest[]
+}
+
 type DownloadWatchItem = {
   path: string
   file_name: string
@@ -391,6 +411,8 @@ function App() {
   const [projects, setProjects] = useState<ProjectSummary[]>([])
   const [sourceStatus, setSourceStatus] = useState<SourceSyncStatus[]>([])
   const [downloadWatch, setDownloadWatch] = useState<DownloadWatchStatus | null>(null)
+  const [extensionStatus, setExtensionStatus] = useState<ExtensionStatus | null>(null)
+  const [requestingSync, setRequestingSync] = useState<string | null>(null)
   const [timeline, setTimeline] = useState<TimelineItem[]>([])
   const [reports, setReports] = useState<ReviewReport[]>([])
   const [searchResults, setSearchResults] = useState<EnhancedSearchResult[]>([])
@@ -449,6 +471,7 @@ function App() {
         loadProjects(),
         loadSourceStatus(),
         loadDownloadWatch(),
+        loadExtensionStatus(),
         loadTimeline(),
         loadReports(),
         loadAppSettings(),
@@ -529,6 +552,46 @@ function App() {
     const response = await fetch(`${API_BASE}/downloads/watch/status`)
     if (!response.ok) throw new Error(`下载监听状态请求失败：${response.status}`)
     setDownloadWatch((await response.json()) as DownloadWatchStatus)
+  }
+
+  async function loadExtensionStatus() {
+    const response = await fetch(`${API_BASE}/extension/status`)
+    if (!response.ok) throw new Error(`扩展状态请求失败：${response.status}`)
+    setExtensionStatus((await response.json()) as ExtensionStatus)
+  }
+
+  async function generateExtensionToken() {
+    setError(null)
+    setNotice(null)
+    try {
+      const response = await fetch(`${API_BASE}/extension/token`, { method: 'POST' })
+      if (!response.ok) throw new Error(`配对码生成失败：${response.status}`)
+      await loadExtensionStatus()
+      showNotice('配对码已生成，把它粘贴到浏览器扩展的弹窗里完成配对。')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '配对码生成失败')
+    }
+  }
+
+  async function requestExtensionSync(platform: string, url: string) {
+    setRequestingSync(platform)
+    setError(null)
+    try {
+      const response = await fetch(`${API_BASE}/extension/sync-requests`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ platform }),
+      })
+      const data = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(data?.detail ?? `同步任务登记失败：${response.status}`)
+      await loadExtensionStatus()
+      window.open(url, '_blank')
+      showNotice('同步任务已登记，已打开平台页面；装好扩展并配对后会自动开始增量拉取。')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '同步任务登记失败')
+    } finally {
+      setRequestingSync(null)
+    }
   }
 
   async function loadTimeline(nextGrain = timelineGrain) {
@@ -1057,6 +1120,10 @@ function App() {
             health={health}
             syncStatus={sourceStatus}
             downloadWatch={downloadWatch}
+            extensionStatus={extensionStatus}
+            requestingSync={requestingSync}
+            onGenerateToken={() => void generateExtensionToken()}
+            onRequestSync={(platform, url) => void requestExtensionSync(platform, url)}
             appSettings={appSettings}
             backupInfo={backupInfo}
             restoringBackup={restoringBackup}
@@ -2084,6 +2151,10 @@ function ImportView({
   health,
   syncStatus,
   downloadWatch,
+  extensionStatus,
+  requestingSync,
+  onGenerateToken,
+  onRequestSync,
   appSettings,
   backupInfo,
   restoringBackup,
@@ -2099,6 +2170,10 @@ function ImportView({
   health: 'checking' | 'ok' | 'offline'
   syncStatus: SourceSyncStatus[]
   downloadWatch: DownloadWatchStatus | null
+  extensionStatus: ExtensionStatus | null
+  requestingSync: string | null
+  onGenerateToken: () => void
+  onRequestSync: (platform: string, url: string) => void
   appSettings: AppSettings | null
   backupInfo: BackupInfo | null
   restoringBackup: boolean
@@ -2173,6 +2248,63 @@ function ImportView({
           )
         })}
       </div>
+      <Panel
+        title="浏览器扩展同步"
+        action={
+          <button className="secondary compact-button" type="button" onClick={onGenerateToken}>
+            {extensionStatus?.paired ? '重新生成配对码' : '生成配对码'}
+          </button>
+        }
+      >
+        {extensionStatus?.paired ? (
+          <>
+            <div className="settings-readout">
+              <span>配对码：<code className="token-code">{extensionStatus.token}</code></span>
+              <span>ChatGPT 游标：{formatCursor(extensionStatus.cursors.chatgpt)}</span>
+            </div>
+            <div className="panel-actions">
+              <button
+                className="primary compact-button"
+                type="button"
+                disabled={requestingSync !== null}
+                onClick={() => onRequestSync('chatgpt', 'https://chatgpt.com/')}
+              >
+                {requestingSync === 'chatgpt' ? '登记中...' : '同步 ChatGPT'}
+              </button>
+              <button className="secondary compact-button" type="button" disabled title="按路线图排队中">
+                DeepSeek（即将支持）
+              </button>
+              <button className="secondary compact-button" type="button" disabled title="按路线图排队中">
+                Gemini（即将支持）
+              </button>
+            </div>
+            {extensionStatus.requests.length ? (
+              <div className="watch-list">
+                {extensionStatus.requests.map((item) => (
+                  <div className="watch-row" key={item.id}>
+                    <span className={`status-pill watch-${item.status === 'done' ? 'imported' : item.status === 'failed' ? 'failed' : 'pending'}`}>
+                      {extensionRequestStatusName(item.status)}
+                    </span>
+                    <strong>
+                      #{item.id} {sourceName(item.platform)}
+                    </strong>
+                    <small>
+                      导入 {item.imported_items} / 跳过 {item.skipped_items}
+                      {item.updated_at ? ` · ${formatDate(item.updated_at)}` : ''}
+                    </small>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="muted">点「同步 ChatGPT」登记任务，然后在装好扩展的浏览器里打开 chatgpt.com，扩展会自动增量拉取。</p>
+            )}
+          </>
+        ) : (
+          <p className="muted">
+            装好浏览器扩展（仓库 extension/ 目录，chrome://extensions 开发者模式加载）后，点右上「生成配对码」并粘贴到扩展弹窗完成配对；之后同步 ChatGPT 只需点一下，无需再手动导出。
+          </p>
+        )}
+      </Panel>
       <Panel title="下载目录监听">
         {downloadWatch ? (
           <>
@@ -2557,6 +2689,29 @@ function formatSyncAge(sync?: SourceSyncStatus) {
   if (days === 0) return '今天已同步'
   if (days === 1) return '昨天同步'
   return `上次同步 ${days} 天前`
+}
+
+function formatCursor(cursor?: string | null) {
+  if (!cursor) return '尚未同步过'
+  // ChatGPT 的 update_time 可能是 epoch 秒(数字)或 ISO 字符串,两种都要能显示。
+  const numeric = Number(cursor)
+  if (Number.isFinite(numeric) && numeric > 1_000_000_000) return formatDate(new Date(numeric * 1000).toISOString())
+  return formatDate(cursor)
+}
+
+function extensionRequestStatusName(status: string) {
+  switch (status) {
+    case 'pending':
+      return '等待扩展领取'
+    case 'running':
+      return '拉取中'
+    case 'done':
+      return '完成'
+    case 'failed':
+      return '失败'
+    default:
+      return status
+  }
 }
 
 function watchStatusName(status: string) {

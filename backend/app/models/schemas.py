@@ -58,6 +58,57 @@ class DownloadWatchStatus(BaseModel):
     recent: list[DownloadWatchItem] = Field(default_factory=list)
 
 
+class ExtensionSyncRequestItem(BaseModel):
+    id: int
+    platform: str
+    status: str
+    cursor_before: str | None = None
+    cursor_after: str | None = None
+    imported_items: int = 0
+    skipped_items: int = 0
+    error_message: str | None = None
+    requested_at: str | None = None
+    updated_at: str | None = None
+
+
+class ExtensionStatus(BaseModel):
+    paired: bool
+    token: str | None = None
+    cursors: dict[str, str] = Field(default_factory=dict)
+    requests: list[ExtensionSyncRequestItem] = Field(default_factory=list)
+
+
+class ExtensionTokenResponse(BaseModel):
+    token: str
+
+
+class ExtensionSyncCreateRequest(BaseModel):
+    platform: str
+
+
+class ExtensionTaskResponse(BaseModel):
+    task: ExtensionSyncRequestItem | None = None
+    cursor: str | None = None
+
+
+class ExtensionIngestRequest(BaseModel):
+    task_id: int
+    platform: str
+    conversations: list[dict] = Field(default_factory=list)
+    cursor: str | None = None
+
+
+class ExtensionIngestResponse(BaseModel):
+    imported: int
+    skipped: int
+    errors: list[str] = Field(default_factory=list)
+
+
+class ExtensionFinishRequest(BaseModel):
+    status: str
+    error_message: str | None = None
+
+
 class ConversationListItem(BaseModel):
     id: int
     source_kind: str

@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import quote
 
-from fastapi import APIRouter, File, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, File, Header, HTTPException, Query, Response, UploadFile
 
 from app.config import settings
 from app.db.connection import get_connection, transaction
@@ -20,9 +20,18 @@ from app.db.repository import (
     analysis_queue_summary,
     apply_conversation_rules,
     bulk_update_analysis_job_status,
+    create_extension_sync_request,
     create_import_task,
     create_or_get_source,
     create_project,
+    get_extension_cursors,
+    get_extension_sync_request,
+    get_extension_token,
+    list_extension_sync_requests,
+    next_pending_extension_request,
+    set_extension_cursor,
+    set_extension_token,
+    update_extension_sync_request,
     count_conversations,
     dashboard_summary,
     debug_snapshot,
@@ -87,7 +96,7 @@ from app.core.llm_provider import LLMProviderError, build_llm_provider
 from app.core.embedding_provider import EmbeddingProviderError, build_embedding_provider
 from app.core.normalize import normalize_conversation
 from app.importers.agent_logs import AgentLogImportError, parse_agent_logs
-from app.importers.chatgpt import ChatGPTImportError, parse_chatgpt_export
+from app.importers.chatgpt import ChatGPTImportError, parse_chatgpt_export, parse_conversation_payload
 from app.importers.vendor_files import VendorImportError, parse_vendor_export
 from app.models.schemas import (
     AutoRescanStatus,
@@ -125,6 +134,14 @@ from app.models.schemas import (
     AnalysisRunResponse,
     AnalysisWorkerStartRequest,
     AnalysisWorkerStatus,
+    ExtensionFinishRequest,
+    ExtensionIngestRequest,
+    ExtensionIngestResponse,
+    ExtensionStatus,
+    ExtensionSyncCreateRequest,
+    ExtensionSyncRequestItem,
+    ExtensionTaskResponse,
+    ExtensionTokenResponse,
     ImportTaskResponse,
     KnowledgeItem,
     MessageItem,
@@ -215,6 +232,178 @@ def auto_rescan_status() -> AutoRescanStatus:
 @router.get("/downloads/watch/status", response_model=DownloadWatchStatus)
 def download_watch_status() -> DownloadWatchStatus:
     return DownloadWatchStatus(**download_watch.get_status())
+
+
+# --- 浏览器扩展(Phase 4):按需拉取。应用侧登记任务,扩展侧领取/回传,token 配对鉴权。 ---
+
+_EXTENSION_PLATFORMS = {"chatgpt", "deepseek", "gemini"}
+
+
+def _extension_request_item(row) -> ExtensionSyncRequestItem:
+    return ExtensionSyncRequestItem(
+        id=row["id"],
+        platform=row["platform"],
+        status=row["status"],
+        cursor_before=row["cursor_before"],
+        cursor_after=row["cursor_after"],
+        imported_items=row["imported_items"],
+        skipped_items=row["skipped_items"],
+        error_message=row["error_message"],
+        requested_at=row["requested_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _require_extension_token(header_token: str | None) -> None:
+    with get_connection() as connection:
+        token = get_extension_token(connection)
+    if not token:
+        raise HTTPException(status_code=401, detail="扩展尚未配对：先在应用里生成配对码")
+    if not header_token or header_token != token:
+        raise HTTPException(status_code=401, detail="配对码不正确")
+
+
+@router.post("/extension/token", response_model=ExtensionTokenResponse)
+def create_extension_token() -> ExtensionTokenResponse:
+    import secrets
+
+    token = secrets.token_urlsafe(32)
+    with transaction() as connection:
+        set_extension_token(connection, token)
+    return ExtensionTokenResponse(token=token)
+
+
+@router.get("/extension/status", response_model=ExtensionStatus)
+def extension_status() -> ExtensionStatus:
+    with get_connection() as connection:
+        token = get_extension_token(connection)
+        cursors = get_extension_cursors(connection)
+        requests = list_extension_sync_requests(connection, limit=10)
+    return ExtensionStatus(
+        paired=bool(token),
+        token=token,
+        cursors=cursors,
+        requests=[_extension_request_item(row) for row in requests],
+    )
+
+
+@router.post("/extension/sync-requests", response_model=ExtensionSyncRequestItem)
+def create_sync_request(payload: ExtensionSyncCreateRequest) -> ExtensionSyncRequestItem:
+    platform = payload.platform.strip().lower()
+    if platform not in _EXTENSION_PLATFORMS:
+        raise HTTPException(status_code=400, detail=f"platform 必须是 {sorted(_EXTENSION_PLATFORMS)} 之一")
+    with transaction() as connection:
+        row = create_extension_sync_request(connection, platform=platform)
+    return _extension_request_item(row)
+
+
+@router.get("/extension/tasks", response_model=ExtensionTaskResponse)
+def extension_tasks(
+    platform: str = Query(min_length=1),
+    x_aimem_token: str | None = Header(default=None),
+) -> ExtensionTaskResponse:
+    _require_extension_token(x_aimem_token)
+    normalized = platform.strip().lower()
+    with get_connection() as connection:
+        row = next_pending_extension_request(connection, platform=normalized)
+        cursor = get_extension_cursors(connection).get(normalized)
+    return ExtensionTaskResponse(task=_extension_request_item(row) if row else None, cursor=cursor)
+
+
+@router.post("/extension/tasks/{request_id}/claim", response_model=ExtensionSyncRequestItem)
+def claim_extension_task(request_id: int, x_aimem_token: str | None = Header(default=None)) -> ExtensionSyncRequestItem:
+    _require_extension_token(x_aimem_token)
+    with transaction() as connection:
+        row = get_extension_sync_request(connection, request_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="同步任务不存在")
+        update_extension_sync_request(connection, request_id, status="running")
+        row = get_extension_sync_request(connection, request_id)
+    return _extension_request_item(row)
+
+
+@router.post("/extension/ingest", response_model=ExtensionIngestResponse)
+def extension_ingest(payload: ExtensionIngestRequest, x_aimem_token: str | None = Header(default=None)) -> ExtensionIngestResponse:
+    _require_extension_token(x_aimem_token)
+    platform = payload.platform.strip().lower()
+    if platform != "chatgpt":
+        raise HTTPException(status_code=400, detail="v1 只支持 chatgpt 平台的扩展拉取")
+    if not payload.conversations:
+        raise HTTPException(status_code=400, detail="conversations 不能为空")
+
+    imported = 0
+    skipped = 0
+    errors: list[str] = []
+    with transaction() as connection:
+        request = get_extension_sync_request(connection, payload.task_id)
+        if request is None:
+            raise HTTPException(status_code=404, detail="同步任务不存在")
+        task_id = create_import_task(connection, platform)
+        source_id = create_or_get_source(
+            connection,
+            kind=platform,
+            name=f"extension: {platform}",
+            original_path=f"extension://{platform}",
+            file_hash=f"extension:{platform}",
+            metadata={"format": "extension_pull", "platform": platform},
+        )
+        tag_rules = get_tag_rules(connection)
+        project_rules = get_project_rules(connection)
+        for index, raw in enumerate(payload.conversations):
+            try:
+                conversation = parse_conversation_payload(raw)
+                normalized = normalize_conversation(conversation, tag_rules=tag_rules, project_rules=project_rules)
+            except Exception as exc:  # noqa: BLE001 - 单条坏数据不中断整批
+                errors.append(f"conversation[{index}]: {exc}")
+                continue
+            if not normalized.messages:
+                skipped += 1
+                continue
+            if insert_conversation(connection, source_id=source_id, conversation=normalized):
+                imported += 1
+            else:
+                skipped += 1
+        finish_import_task(
+            connection,
+            task_id,
+            status="success" if not errors else "partial",
+            total_items=len(payload.conversations),
+            processed_items=len(payload.conversations),
+            imported_items=imported,
+            skipped_items=skipped,
+            error_message="\n".join(errors) if errors else None,
+            source_id=source_id,
+        )
+        update_extension_sync_request(
+            connection,
+            payload.task_id,
+            add_imported=imported,
+            add_skipped=skipped,
+        )
+        if payload.cursor:
+            current = get_extension_cursors(connection).get(platform) or ""
+            if payload.cursor > current:
+                set_extension_cursor(connection, platform=platform, cursor=payload.cursor)
+            update_extension_sync_request(connection, payload.task_id, cursor_after=payload.cursor)
+    return ExtensionIngestResponse(imported=imported, skipped=skipped, errors=errors)
+
+
+@router.post("/extension/tasks/{request_id}/finish", response_model=ExtensionSyncRequestItem)
+def finish_extension_task(
+    request_id: int,
+    payload: ExtensionFinishRequest,
+    x_aimem_token: str | None = Header(default=None),
+) -> ExtensionSyncRequestItem:
+    _require_extension_token(x_aimem_token)
+    if payload.status not in {"done", "failed"}:
+        raise HTTPException(status_code=400, detail="status 必须是 done 或 failed")
+    with transaction() as connection:
+        row = get_extension_sync_request(connection, request_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="同步任务不存在")
+        update_extension_sync_request(connection, request_id, status=payload.status, error_message=payload.error_message)
+        row = get_extension_sync_request(connection, request_id)
+    return _extension_request_item(row)
 
 
 async def _import_uploaded_file(file: UploadFile, *, kind: str) -> ImportTaskResponse:

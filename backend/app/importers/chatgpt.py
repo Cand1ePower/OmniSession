@@ -151,6 +151,11 @@ def _ensure_safe_zip_name(name: str) -> None:
         raise ChatGPTImportError(f"Unsafe ZIP path: {name}")
 
 
+def parse_conversation_payload(raw: Any) -> ImportedConversation:
+    """公开入口:解析单个 ChatGPT 对话对象(导出格式或内部 API 的 mapping 树,同构)。扩展 ingest 复用。"""
+    return _parse_conversation(raw)
+
+
 def _parse_conversation(raw: Any) -> ImportedConversation:
     if not isinstance(raw, dict):
         raise ValueError("conversation item is not an object")
