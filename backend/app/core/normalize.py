@@ -43,6 +43,13 @@ def normalize_conversation(
     rule_text = " ".join([title, clean_content, conversation.summary or "", conversation.project or ""])
     tags = apply_tag_rules(rule_text, tag_rules)
     project = conversation.project or apply_project_rules(rule_text, project_rules)
+    if not project and conversation.source_kind in ("codex", "claude_code"):
+        # 本机 agent 会话的工作目录就是天然的项目归属,比任何关键词规则都准。
+        cwd = safe_text((conversation.metadata or {}).get("cwd"))
+        if cwd:
+            leaf = re.split(r"[\\/]+", cwd.rstrip("\\/"))[-1]
+            if leaf and leaf not in (".", ".."):
+                project = leaf
     user_count = sum(1 for message in messages if message.role == "user")
     assistant_count = sum(1 for message in messages if message.role == "assistant")
     metadata = {

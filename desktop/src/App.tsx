@@ -1020,13 +1020,24 @@ function App() {
             {loading ? '刷新中…' : '刷新数据'}
           </button>
           {task && (
-            <section className="notice">
+            <button
+              className="notice clickable"
+              type="button"
+              title="点击查看最近导入的对话"
+              onClick={() => {
+                setPlatformFilter('')
+                setProjectFilter('')
+                setQuery('')
+                setSort('imported_desc')
+                setView('conversations')
+              }}
+            >
               <strong>{sourceName(task.kind)} 导入结果</strong>
               <span>
                 新增 {task.imported_items}，跳过 {task.skipped_items}，状态 {task.status}
               </span>
-              {task.error_message && <small>{task.error_message}</small>}
-            </section>
+              <small>点击查看最近导入的对话 →</small>
+            </button>
           )}
           {notice && (
             <section className="notice">
@@ -2063,6 +2074,15 @@ function ImportView({
 }) {
   const recentTasks = (extensionStatus?.requests ?? []).slice(0, 3)
   const recentAutoImports = (downloadWatch?.recent ?? []).filter((item) => item.status !== 'baseline').slice(0, 3)
+  // 逾期提醒:超过 14 天没同步,或从未同步但库里已有该来源的数据。
+  const STALE_DAYS = 14
+  const staleSources = ['chatgpt', 'claude', 'deepseek', 'gemini']
+    .map((kind) => ({ kind, sync: syncStatus.find((status) => status.kind === kind) }))
+    .filter(({ sync }) => {
+      if (!sync) return false
+      if (sync.last_sync_at) return (sync.days_since_sync ?? 0) >= STALE_DAYS
+      return sync.conversation_count > 0
+    })
   return (
     <section className="page-grid">
       <header className="page-header">
@@ -2083,6 +2103,17 @@ function ImportView({
           </span>
         }
       >
+        {staleSources.length > 0 && (
+          <div className="stale-banner">
+            ⏰{' '}
+            {staleSources
+              .map(({ kind, sync }) =>
+                sync?.last_sync_at ? `${sourceName(kind)} 已 ${sync.days_since_sync} 天未同步` : `${sourceName(kind)} 从未同步`,
+              )
+              .join('、')}
+            —— 点下方按钮一键导入
+          </div>
+        )}
         <p className="muted">
           点平台按钮，扩展会自动去对应平台取回数据（走官方导出流），下载完成后自动入库。ChatGPT / Claude 需点一次平台邮件里的下载链接，DeepSeek 全自动。
         </p>
