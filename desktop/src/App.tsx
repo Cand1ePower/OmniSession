@@ -563,19 +563,6 @@ function App() {
     setExtensionStatus((await response.json()) as ExtensionStatus)
   }
 
-  async function generateExtensionToken() {
-    setError(null)
-    setNotice(null)
-    try {
-      const response = await fetch(`${API_BASE}/extension/token`, { method: 'POST' })
-      if (!response.ok) throw new Error(`配对码生成失败：${response.status}`)
-      await loadExtensionStatus()
-      showNotice('配对码已生成，把它粘贴到浏览器扩展的弹窗里完成配对。')
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '配对码生成失败')
-    }
-  }
-
   function openInstallGuide() {
     window.open(`${API_BASE}/extension/install-guide`, '_blank')
   }
@@ -597,10 +584,10 @@ function App() {
       if (status) setExtensionStatus(status)
       if (!status?.online) {
         openInstallGuide()
-        showNotice('同步任务已登记，但还没检测到浏览器扩展——已打开安装引导页，装好并配对后任务会自动开始。')
+        showNotice('导出任务已登记，但还没检测到浏览器扩展——已打开安装引导页（免配对），装好后打开平台页面任务会自动执行。')
       } else {
         window.open(url, '_blank')
-        showNotice('同步任务已登记，已打开平台页面，扩展会自动开始增量拉取。')
+        showNotice('导出任务已登记，已打开平台页面，扩展会自动完成导出点击。')
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '同步任务登记失败')
@@ -1137,7 +1124,6 @@ function App() {
             downloadWatch={downloadWatch}
             extensionStatus={extensionStatus}
             requestingSync={requestingSync}
-            onGenerateToken={() => void generateExtensionToken()}
             onRequestSync={(platform, url) => void requestExtensionSync(platform, url)}
             onOpenInstallGuide={openInstallGuide}
             appSettings={appSettings}
@@ -2169,7 +2155,6 @@ function ImportView({
   downloadWatch,
   extensionStatus,
   requestingSync,
-  onGenerateToken,
   onRequestSync,
   onOpenInstallGuide,
   appSettings,
@@ -2189,7 +2174,6 @@ function ImportView({
   downloadWatch: DownloadWatchStatus | null
   extensionStatus: ExtensionStatus | null
   requestingSync: string | null
-  onGenerateToken: () => void
   onRequestSync: (platform: string, url: string) => void
   onOpenInstallGuide: () => void
   appSettings: AppSettings | null
@@ -2267,75 +2251,68 @@ function ImportView({
         })}
       </div>
       <Panel
-        title="浏览器扩展同步"
+        title="浏览器扩展 · 一键导出"
         action={
-          <button className="secondary compact-button" type="button" onClick={onGenerateToken}>
-            {extensionStatus?.paired ? '重新生成配对码' : '生成配对码'}
+          <button className="secondary compact-button" type="button" onClick={onOpenInstallGuide}>
+            安装引导
           </button>
         }
       >
-        {extensionStatus?.paired ? (
-          <>
-            <div className="settings-readout">
-              <span>
-                扩展状态：
-                {extensionStatus.online ? (
-                  <em className="ext-online">已连接{extensionStatus.extension_version ? ` v${extensionStatus.extension_version}` : ''}</em>
-                ) : (
-                  <em className="ext-offline">未检测到（未安装或浏览器未打开）</em>
-                )}
-              </span>
-              {extensionStatus.last_seen_at && <span>最近心跳：{formatDate(extensionStatus.last_seen_at)}</span>}
-              <span>配对码：<code className="token-code">{extensionStatus.token}</code></span>
-              <span>ChatGPT 游标：{formatCursor(extensionStatus.cursors.chatgpt)}</span>
-            </div>
-            {!extensionStatus.online && (
-              <p className="muted">
-                还没检测到扩展心跳。<button className="linklike" type="button" onClick={onOpenInstallGuide}>打开安装引导页</button>
-                ——装好后扩展会自动找到本应用（自动探测端口），无需手填地址。
-              </p>
-            )}
-            <div className="panel-actions">
-              <button
-                className="primary compact-button"
-                type="button"
-                disabled={requestingSync !== null}
-                onClick={() => onRequestSync('chatgpt', 'https://chatgpt.com/')}
-              >
-                {requestingSync === 'chatgpt' ? '登记中...' : '同步 ChatGPT'}
-              </button>
-              <button className="secondary compact-button" type="button" disabled title="按路线图排队中">
-                DeepSeek（即将支持）
-              </button>
-              <button className="secondary compact-button" type="button" disabled title="按路线图排队中">
-                Gemini（即将支持）
-              </button>
-            </div>
-            {extensionStatus.requests.length ? (
-              <div className="watch-list">
-                {extensionStatus.requests.map((item) => (
-                  <div className="watch-row" key={item.id}>
-                    <span className={`status-pill watch-${item.status === 'done' ? 'imported' : item.status === 'failed' ? 'failed' : 'pending'}`}>
-                      {extensionRequestStatusName(item.status)}
-                    </span>
-                    <strong>
-                      #{item.id} {sourceName(item.platform)}
-                    </strong>
-                    <small>
-                      导入 {item.imported_items} / 跳过 {item.skipped_items}
-                      {item.updated_at ? ` · ${formatDate(item.updated_at)}` : ''}
-                    </small>
-                  </div>
-                ))}
-              </div>
+        <div className="settings-readout">
+          <span>
+            扩展状态：
+            {extensionStatus?.online ? (
+              <em className="ext-online">已连接{extensionStatus.extension_version ? ` v${extensionStatus.extension_version}` : ''}</em>
             ) : (
-              <p className="muted">点「同步 ChatGPT」登记任务，然后在装好扩展的浏览器里打开 chatgpt.com，扩展会自动增量拉取。</p>
+              <em className="ext-offline">未检测到（未安装或浏览器未打开）</em>
             )}
-          </>
+          </span>
+          {extensionStatus?.last_seen_at && <span>最近心跳：{formatDate(extensionStatus.last_seen_at)}</span>}
+        </div>
+        <p className="muted">
+          扩展会在平台页面自动完成「打开导出入口 → 点击导出」，你只需要保持登录。ChatGPT 导出后平台会发确认邮件（点邮件里的下载链接）；DeepSeek
+          直接下载。导出包落到下载目录后会被自动导入，全程不用手动拖文件。
+        </p>
+        <div className="panel-actions">
+          <button
+            className="primary compact-button"
+            type="button"
+            disabled={requestingSync !== null}
+            onClick={() => onRequestSync('chatgpt', 'https://chatgpt.com/')}
+          >
+            {requestingSync === 'chatgpt' ? '登记中...' : '导出 ChatGPT'}
+          </button>
+          <button
+            className="primary compact-button"
+            type="button"
+            disabled={requestingSync !== null}
+            onClick={() => onRequestSync('deepseek', 'https://chat.deepseek.com/')}
+          >
+            {requestingSync === 'deepseek' ? '登记中...' : '导出 DeepSeek'}
+          </button>
+          <a className="secondary compact-button" href="https://takeout.google.com/" target="_blank" rel="noreferrer" title="Gemini 走 Google Takeout,流程较长,暂不自动化">
+            Gemini（打开 Takeout）
+          </a>
+        </div>
+        {extensionStatus?.requests.length ? (
+          <div className="watch-list">
+            {extensionStatus.requests.map((item) => (
+              <div className="watch-row" key={item.id}>
+                <span className={`status-pill watch-${item.status === 'done' ? 'imported' : item.status === 'failed' ? 'failed' : 'pending'}`}>
+                  {extensionRequestStatusName(item.status)}
+                </span>
+                <strong>
+                  #{item.id} {sourceName(item.platform)}
+                </strong>
+                <small>
+                  {item.error_message ? item.error_message.slice(0, 60) : ''}
+                  {item.updated_at ? ` · ${formatDate(item.updated_at)}` : ''}
+                </small>
+              </div>
+            ))}
+          </div>
         ) : (
-          <p className="muted">
-            点右上「生成配对码」，然后<button className="linklike" type="button" onClick={onOpenInstallGuide}>打开安装引导页</button>装扩展（约 1 分钟）；之后同步 ChatGPT 只需点一下，无需再手动导出。扩展会自动探测本应用端口。
-          </p>
+          <p className="muted">还没有导出任务。点上面的按钮登记一个试试。</p>
         )}
       </Panel>
       <Panel title="下载目录监听">
@@ -2724,22 +2701,14 @@ function formatSyncAge(sync?: SourceSyncStatus) {
   return `上次同步 ${days} 天前`
 }
 
-function formatCursor(cursor?: string | null) {
-  if (!cursor) return '尚未同步过'
-  // ChatGPT 的 update_time 可能是 epoch 秒(数字)或 ISO 字符串,两种都要能显示。
-  const numeric = Number(cursor)
-  if (Number.isFinite(numeric) && numeric > 1_000_000_000) return formatDate(new Date(numeric * 1000).toISOString())
-  return formatDate(cursor)
-}
-
 function extensionRequestStatusName(status: string) {
   switch (status) {
     case 'pending':
-      return '等待扩展领取'
+      return '等待扩展执行'
     case 'running':
-      return '拉取中'
+      return '正在自动导出'
     case 'done':
-      return '完成'
+      return '已触发导出'
     case 'failed':
       return '失败'
     default:

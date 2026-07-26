@@ -957,12 +957,14 @@ def test_review_report_v1_contains_statistics_sections(tmp_path: Path) -> None:
         connection.commit()
 
 
-def test_extension_pull_flow(tmp_path: Path) -> None:
+def test_extension_pull_flow(tmp_path: Path, monkeypatch) -> None:
+    # 拉取模型已被产品方向放弃,端点降级到进阶模式(代码保留)。
+    monkeypatch.setattr(settings, "enable_advanced", True)
     settings.database_path = tmp_path / "extension.sqlite3"
     with get_connection(settings.database_path) as connection:
         init_db(connection)
 
-    client = TestClient(app)
+    client = TestClient(create_app())
 
     # 未配对:扩展侧接口一律 401。
     assert client.get("/api/extension/tasks", params={"platform": "chatgpt"}).status_code == 401
@@ -1084,19 +1086,52 @@ def test_extension_heartbeat_and_install_guide(tmp_path: Path) -> None:
     assert status["extension_version"] == "0.1.0"
     assert status["last_seen_at"] is not None
 
-    # 配对后心跳响应能告知 paired。
-    client.post("/api/extension/token")
-    assert client.post("/api/extension/heartbeat", json={"version": "0.1.0"}).json()["paired"] is True
-
-    # 安装引导页:HTML、含 chrome://extensions 与扩展目录说明,配对码已生成时直接展示。
+    # 安装引导页:HTML、含 chrome://extensions 与扩展目录说明;新模型免配对,页面不出现配对步骤。
     guide = client.get("/api/extension/install-guide")
     assert guide.status_code == 200
     assert guide.headers["content-type"].startswith("text/html")
     page = guide.text
     assert "chrome://extensions" in page
     assert "extension" in page
-    token = client.get("/api/extension/status").json()["token"]
-    assert token in page
+    assert "配对码" not in page
+
+
+def test_extension_export_task_flow(tmp_path: Path) -> None:
+    settings.database_path = tmp_path / "ext-export.sqlite3"
+    with get_connection(settings.database_path) as connection:
+        init_db(connection)
+
+    client = TestClient(app)
+
+    # 应用登记导出任务(免 token,重复登记复用)。
+    created = client.post("/api/extension/sync-requests", json={"platform": "deepseek"})
+    assert created.status_code == 200
+    task_id = created.json()["id"]
+    assert client.post("/api/extension/sync-requests", json={"platform": "deepseek"}).json()["id"] == task_id
+
+    # 扩展侧领取(免 token)→ running → done。
+    tasks = client.get("/api/extension/export-tasks", params={"platform": "deepseek"}).json()
+    assert tasks["task"]["id"] == task_id
+    running = client.post(f"/api/extension/export-tasks/{task_id}/status", json={"status": "running"})
+    assert running.json()["status"] == "running"
+    done = client.post(
+        f"/api/extension/export-tasks/{task_id}/status",
+        json={"status": "done", "error_message": "已触发导出"},
+    )
+    assert done.json()["status"] == "done"
+    assert client.get("/api/extension/export-tasks", params={"platform": "deepseek"}).json()["task"] is None
+    assert client.post(f"/api/extension/export-tasks/{task_id}/status", json={"status": "bogus"}).status_code == 400
+
+    # 卡死处理:pending/running 超过 30 分钟自动标失败,不再"一直拉取中"。
+    with get_connection(settings.database_path) as connection:
+        connection.execute(
+            "INSERT INTO extension_sync_requests(platform, status, updated_at) VALUES ('chatgpt', 'running', datetime('now', '-2 hours'))",
+        )
+        connection.commit()
+    stale = client.get("/api/extension/export-tasks", params={"platform": "chatgpt"}).json()
+    assert stale["task"] is None
+    statuses = [item["status"] for item in client.get("/api/extension/status").json()["requests"] if item["platform"] == "chatgpt"]
+    assert "failed" in statuses
 
 
 def test_agent_rescan_replaces_existing_conversation(tmp_path: Path) -> None:

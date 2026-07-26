@@ -34,7 +34,7 @@
 - **Phase 1(本次):减法与收敛。** 详见第四节。
 - **Phase 2:让数据自动是全的。** Codex/Claude Code 启动时自动增量重扫 + 文件监听;下载目录监听自动识别导出包(ChatGPT/Gemini/DeepSeek 用户点完导出,应用自动发现并导入);每来源显示"上次同步 X 天前"。
 - **Phase 3:统计版复盘 v1。** 纯 SQL 生成周报/月报:每日对话数、时段活跃热力图、平台分布及环比、高频主题词(基于 FTS 分词)、亮点对话(最长/来回最多)、新增与消失的话题。一键生成 + 可选每周自动;LLM 叙事作为配置了 key 才出现的增强段落。
-- **Phase 4(独立立项):浏览器扩展。** 已确认按需拉取模型:应用内点"同步"→ 后端登记任务 → 打开对应平台标签页唤醒 content script → 适配器询问后端待办任务 → 用平台内部接口按 updated 游标增量拉取(限速、只读、用户触发)→ POST 到 `/api/extension/ingest`(token 配对鉴权)→ upsert 落库。安装走商店页一键安装 + 自动配对,不做静默安装(浏览器不允许)。平台优先级:ChatGPT → DeepSeek → Gemini。
+- **Phase 4(独立立项):浏览器扩展。**(2026-07-26 方向变更,产品负责人确认)**官方导出自动点击模型**:应用内点"导出"→ 后端登记任务(免 token)→ 打开平台页面 → content script 自动完成导出点击(ChatGPT 走 设置→数据控制→导出;DeepSeek 走 设置→数据→导出)→ 导出包下载落地 → 下载目录监听自动导入。用户只需保持登录;ChatGPT 的"点邮件下载链接"一步平台机制决定无法自动化,DeepSeek 直接下载全自动。不做静默安装(浏览器不允许)。~~旧按需拉取模型~~已放弃,相关端点降级至 AIMEM_ADVANCED=1。
 
 ## 四、Phase 1 实施清单
 
@@ -113,3 +113,4 @@ npm run build
 - [x] Phase 4 浏览器扩展 v1(2026-07-26,分支 feature/browser-extension):按第二节确认的按需拉取模型落地 ChatGPT 先行版——token 配对、同步任务登记/领取/回传、/api/extension/ingest 复用 ZIP 导入管道(内部 API 的 mapping 树与导出格式同构)、update_time 游标增量、扩展侧限速 ≥1.2s + 429 退避、游标随批推进支持中断恢复;MV3 扩展在 extension/ 目录(开发者模式加载,商店发布后续);导入页新增配对与同步面板。DeepSeek/Gemini 适配器排队中。详见 docs/devlog/2026-07-26-browser-extension.md。
 - 2026-07-26 Phase 3 + Phase 4 双分支合并回 main:仅 test_api.py 一处冲突(同锚点插入测试,两边保留);验证 pytest 30 passed 连续 4 次、npm run build + oxlint 通过。扩展本体需真实浏览器手动验证,清单见 extension/README.md。
 - [x] 扩展安装检测与自动引导(2026-07-26,分支 feature/extension-detect):扩展每 5 分钟免 token 心跳 → 应用面板显示已连接/未检测到;扩展自动探测后端动态端口(8000/8077-8085);点同步发现未安装时自动打开本地安装引导页(chrome://extensions、扩展目录、配对码均一键复制)。边界:浏览器禁止静默安装,此为自动化上限;商店上架后引导页改一键安装。pytest 31 passed。详见 docs/devlog/2026-07-26-extension-detect.md。
+- [x] **Phase 4 方向变更 + 扩展重做为导出自动点击**(2026-07-26,分支 feature/extension-export-clicker,产品负责人试用后决策):放弃按需拉取("不希望去对话页拉取对话"),扩展改为自动完成官方导出流的页面点击(ChatGPT 接口优先/DOM 兜底,DeepSeek DOM 链路),与下载目录监听闭环;免配对(扩展不再回传对话数据);旧拉取端点降级 AIMEM_ADVANCED;同时修复"一直拉取中"(pending/running 超 30 分钟自动标失败)。pytest 32 passed。详见 docs/devlog/2026-07-26-extension-export-clicker.md。
