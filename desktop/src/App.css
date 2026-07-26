@@ -1637,6 +1637,23 @@ mark {
   background: var(--danger-soft);
 }
 
+.status-pill.watch-pending {
+  color: var(--warn);
+  border-color: var(--warn-2);
+  background: var(--warn-2);
+}
+
+.token-code {
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+  background: rgba(255, 255, 255, 0.04);
+  font-family: Consolas, monospace;
+  font-size: 11px;
+  word-break: break-all;
+  user-select: all;
+}
+
 /* ─── Responsive ────────────────────────────────────────── */
 
 @media (max-width: 1320px) {

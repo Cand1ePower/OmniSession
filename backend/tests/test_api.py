@@ -877,6 +877,112 @@ def test_download_watcher_imports_only_new_export_packages(tmp_path: Path) -> No
     assert statuses["chatgpt-export-2026.zip"] == "imported"
 
 
+def test_extension_pull_flow(tmp_path: Path) -> None:
+    settings.database_path = tmp_path / "extension.sqlite3"
+    with get_connection(settings.database_path) as connection:
+        init_db(connection)
+
+    client = TestClient(app)
+
+    # 未配对:扩展侧接口一律 401。
+    assert client.get("/api/extension/tasks", params={"platform": "chatgpt"}).status_code == 401
+
+    # 应用侧:生成配对码、登记同步任务(重复登记复用同一条)。
+    token = client.post("/api/extension/token").json()["token"]
+    assert len(token) > 20
+    first = client.post("/api/extension/sync-requests", json={"platform": "chatgpt"})
+    assert first.status_code == 200
+    again = client.post("/api/extension/sync-requests", json={"platform": "chatgpt"})
+    assert again.json()["id"] == first.json()["id"]
+    assert client.post("/api/extension/sync-requests", json={"platform": "notion"}).status_code == 400
+
+    status = client.get("/api/extension/status").json()
+    assert status["paired"] is True
+    assert status["requests"][0]["status"] == "pending"
+
+    headers = {"X-AIMem-Token": token}
+    bad_headers = {"X-AIMem-Token": "wrong"}
+    assert client.get("/api/extension/tasks", params={"platform": "chatgpt"}, headers=bad_headers).status_code == 401
+
+    # 扩展侧:领取任务。
+    tasks = client.get("/api/extension/tasks", params={"platform": "chatgpt"}, headers=headers).json()
+    task_id = tasks["task"]["id"]
+    assert tasks["cursor"] is None
+    claimed = client.post(f"/api/extension/tasks/{task_id}/claim", headers=headers)
+    assert claimed.json()["status"] == "running"
+
+    # 回传内部 API 格式(mapping 树)的对话。
+    mapping_conversation = {
+        "conversation_id": "ext-conv-1",
+        "title": "扩展拉取的对话",
+        "create_time": 1750000000,
+        "update_time": 1750000600,
+        "mapping": {
+            "root": {"id": "root", "parent": None, "children": ["m1"]},
+            "m1": {
+                "id": "m1",
+                "parent": "root",
+                "children": ["m2"],
+                "message": {
+                    "id": "m1",
+                    "author": {"role": "user"},
+                    "content": {"content_type": "text", "parts": ["扩展同步测试问题"]},
+                    "create_time": 1750000000,
+                },
+            },
+            "m2": {
+                "id": "m2",
+                "parent": "m1",
+                "children": [],
+                "message": {
+                    "id": "m2",
+                    "author": {"role": "assistant"},
+                    "content": {"content_type": "text", "parts": ["扩展同步测试回答"]},
+                    "create_time": 1750000100,
+                },
+            },
+        },
+    }
+    ingest = client.post(
+        "/api/extension/ingest",
+        json={"task_id": task_id, "platform": "chatgpt", "conversations": [mapping_conversation], "cursor": "1750000600"},
+        headers=headers,
+    )
+    assert ingest.status_code == 200
+    assert ingest.json() == {"imported": 1, "skipped": 0, "errors": []}
+
+    conversations = client.get("/api/conversations").json()
+    assert len(conversations) == 1
+    detail = client.get(f"/api/conversations/{conversations[0]['id']}").json()
+    assert detail["source_kind"] == "chatgpt"
+    assert [message["content"] for message in detail["messages"]] == ["扩展同步测试问题", "扩展同步测试回答"]
+
+    # 同一对话再次回传:内容没变 → skipped,不产生重复。
+    repeat = client.post(
+        "/api/extension/ingest",
+        json={"task_id": task_id, "platform": "chatgpt", "conversations": [mapping_conversation], "cursor": "1750000600"},
+        headers=headers,
+    )
+    assert repeat.json()["imported"] == 0
+    assert repeat.json()["skipped"] == 1
+    assert len(client.get("/api/conversations").json()) == 1
+
+    # 完结任务;游标已推进,下一次任务会带上。
+    finish = client.post(f"/api/extension/tasks/{task_id}/finish", json={"status": "done"}, headers=headers)
+    assert finish.json()["status"] == "done"
+    assert finish.json()["imported_items"] == 1
+
+    second_request = client.post("/api/extension/sync-requests", json={"platform": "chatgpt"}).json()
+    assert second_request["id"] != task_id
+    assert second_request["cursor_before"] == "1750000600"
+    next_tasks = client.get("/api/extension/tasks", params={"platform": "chatgpt"}, headers=headers).json()
+    assert next_tasks["cursor"] == "1750000600"
+
+    # 扩展拉取也计入来源同步状态(上次同步 = 今天)。
+    sync_rows = {row["kind"]: row for row in client.get("/api/sources/status").json()}
+    assert sync_rows["chatgpt"]["days_since_sync"] == 0
+
+
 def test_agent_rescan_replaces_existing_conversation(tmp_path: Path) -> None:
     settings.database_path = tmp_path / "replace.sqlite3"
     with get_connection(settings.database_path) as connection:
