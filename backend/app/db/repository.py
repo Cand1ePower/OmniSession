@@ -1071,6 +1071,65 @@ def platform_statistics(connection: sqlite3.Connection) -> list[sqlite3.Row]:
     )
 
 
+KNOWN_SOURCE_KINDS = ("chatgpt", "gemini", "deepseek", "codex", "claude_code")
+
+
+def source_sync_status(connection: sqlite3.Connection) -> list[dict]:
+    """每个来源的同步状态:最近一次成功/部分成功导入任务 + 对话统计。"""
+    task_rows = connection.execute(
+        """
+        SELECT t.kind, t.status, t.updated_at, t.imported_items, t.skipped_items
+        FROM import_tasks t
+        JOIN (
+            SELECT kind, MAX(id) AS max_id
+            FROM import_tasks
+            WHERE status IN ('success', 'partial')
+            GROUP BY kind
+        ) latest ON latest.max_id = t.id
+        """
+    ).fetchall()
+    conversation_rows = connection.execute(
+        """
+        SELECT source_kind, COUNT(*) AS conversation_count, MAX(imported_at) AS last_imported_at
+        FROM conversations
+        GROUP BY source_kind
+        """
+    ).fetchall()
+
+    tasks = {row["kind"]: row for row in task_rows}
+    conversations = {row["source_kind"]: row for row in conversation_rows}
+    kinds = list(KNOWN_SOURCE_KINDS) + sorted(
+        (set(tasks) | set(conversations)) - set(KNOWN_SOURCE_KINDS)
+    )
+
+    now = datetime.now(UTC)
+    results: list[dict] = []
+    for kind in kinds:
+        task = tasks.get(kind)
+        conversation = conversations.get(kind)
+        last_sync_at = task["updated_at"] if task else None
+        days_since_sync = None
+        if last_sync_at:
+            try:
+                synced = datetime.strptime(str(last_sync_at), "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
+                days_since_sync = max(0, (now - synced).days)
+            except ValueError:
+                days_since_sync = None
+        results.append(
+            {
+                "kind": kind,
+                "last_sync_at": last_sync_at,
+                "last_sync_status": task["status"] if task else None,
+                "last_imported_items": task["imported_items"] if task else 0,
+                "last_skipped_items": task["skipped_items"] if task else 0,
+                "conversation_count": conversation["conversation_count"] if conversation else 0,
+                "last_imported_at": conversation["last_imported_at"] if conversation else None,
+                "days_since_sync": days_since_sync,
+            }
+        )
+    return results
+
+
 def time_trend_statistics(connection: sqlite3.Connection, *, bucket: str) -> list[sqlite3.Row]:
     if bucket == "12m":
         range_sql = "date('now', 'start of month', '-11 months')"

@@ -1585,6 +1585,15 @@ mark {
   letter-spacing: -0.015em;
 }
 
+.import-card .sync-hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.import-card .sync-hint.never {
+  color: var(--warn);
+}
+
 /* ─── Responsive ────────────────────────────────────────── */
 
 @media (max-width: 1320px) {

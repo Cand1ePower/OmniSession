@@ -75,6 +75,55 @@ def test_import_and_read_conversation(tmp_path: Path) -> None:
     assert duplicate_response.json()["skipped_items"] == 1
 
 
+def test_source_sync_status_reports_recent_import(tmp_path: Path) -> None:
+    settings.database_path = tmp_path / "sync-status.sqlite3"
+    with get_connection(settings.database_path) as connection:
+        init_db(connection)
+
+    client = TestClient(app)
+
+    # 尚未导入任何来源:五个已知来源都返回"从未同步"。
+    empty = client.get("/api/sources/status")
+    assert empty.status_code == 200
+    empty_rows = {row["kind"]: row for row in empty.json()}
+    assert set(empty_rows) == {"chatgpt", "gemini", "deepseek", "codex", "claude_code"}
+    assert all(row["last_sync_at"] is None and row["conversation_count"] == 0 for row in empty_rows.values())
+
+    zip_path = tmp_path / "chatgpt.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr(
+            "conversations.json",
+            json.dumps(
+                [
+                    {
+                        "id": "conv-sync",
+                        "title": "Sync status check",
+                        "messages": [
+                            {"id": "m1", "role": "user", "content": {"parts": ["hello"]}},
+                            {"id": "m2", "role": "assistant", "content": {"parts": ["world"]}},
+                        ],
+                    }
+                ]
+            ),
+        )
+    with zip_path.open("rb") as file:
+        import_response = client.post("/api/imports/chatgpt", files={"file": ("chatgpt.zip", file, "application/zip")})
+    assert import_response.status_code == 200
+
+    response = client.get("/api/sources/status")
+    assert response.status_code == 200
+    rows = {row["kind"]: row for row in response.json()}
+    chatgpt = rows["chatgpt"]
+    assert chatgpt["last_sync_at"] is not None
+    assert chatgpt["last_sync_status"] == "success"
+    assert chatgpt["last_imported_items"] == 1
+    assert chatgpt["conversation_count"] == 1
+    assert chatgpt["days_since_sync"] == 0
+    # 未导入过的来源仍然是"从未同步"。
+    assert rows["codex"]["last_sync_at"] is None
+    assert rows["codex"]["days_since_sync"] is None
+
+
 def test_mojibake_data_quality_preview_and_repair(tmp_path: Path) -> None:
     settings.database_path = tmp_path / "mojibake.sqlite3"
     with get_connection(settings.database_path) as connection:

@@ -80,6 +80,17 @@ type TimeTrendPoint = {
   conversation_count: number
 }
 
+type SourceSyncStatus = {
+  kind: string
+  last_sync_at?: string | null
+  last_sync_status?: string | null
+  last_imported_items: number
+  last_skipped_items: number
+  conversation_count: number
+  last_imported_at?: string | null
+  days_since_sync?: number | null
+}
+
 type DashboardResponse = {
   total_conversations: number
   total_messages: number
@@ -358,6 +369,7 @@ function App() {
   const [conversationHasMore, setConversationHasMore] = useState(false)
   const [tags, setTags] = useState<TagStat[]>([])
   const [projects, setProjects] = useState<ProjectSummary[]>([])
+  const [sourceStatus, setSourceStatus] = useState<SourceSyncStatus[]>([])
   const [timeline, setTimeline] = useState<TimelineItem[]>([])
   const [reports, setReports] = useState<ReviewReport[]>([])
   const [searchResults, setSearchResults] = useState<EnhancedSearchResult[]>([])
@@ -414,6 +426,7 @@ function App() {
         loadConversations(),
         loadTags(),
         loadProjects(),
+        loadSourceStatus(),
         loadTimeline(),
         loadReports(),
         loadAppSettings(),
@@ -482,6 +495,12 @@ function App() {
     const response = await fetch(`${API_BASE}/projects`)
     if (!response.ok) throw new Error(`项目请求失败：${response.status}`)
     setProjects((await response.json()) as ProjectSummary[])
+  }
+
+  async function loadSourceStatus() {
+    const response = await fetch(`${API_BASE}/sources/status`)
+    if (!response.ok) throw new Error(`来源同步状态请求失败：${response.status}`)
+    setSourceStatus((await response.json()) as SourceSyncStatus[])
   }
 
   async function loadTimeline(nextGrain = timelineGrain) {
@@ -1008,6 +1027,7 @@ function App() {
             activeProvider={activeProvider}
             importingKind={importingKind}
             health={health}
+            syncStatus={sourceStatus}
             appSettings={appSettings}
             backupInfo={backupInfo}
             restoringBackup={restoringBackup}
@@ -2026,6 +2046,7 @@ function ImportView({
   activeProvider,
   importingKind,
   health,
+  syncStatus,
   appSettings,
   backupInfo,
   restoringBackup,
@@ -2039,6 +2060,7 @@ function ImportView({
   activeProvider: ProviderKind
   importingKind: ProviderKind | null
   health: 'checking' | 'ok' | 'offline'
+  syncStatus: SourceSyncStatus[]
   appSettings: AppSettings | null
   backupInfo: BackupInfo | null
   restoringBackup: boolean
@@ -2061,12 +2083,18 @@ function ImportView({
         </button>
       </header>
       <div className="import-grid">
-        {providers.map((item) => (
+        {providers.map((item) => {
+          const sync = syncStatus.find((status) => status.kind === item.sourceKind)
+          return (
           <article className={`import-card ${item.kind === activeProvider ? 'active' : ''}`} key={item.kind}>
             <header>
               <span className="status-pill">{item.scanEndpoint ? '本机扫描' : '文件导入'}</span>
               <h3>{item.name}</h3>
               <p>{item.description}</p>
+              <small className={`sync-hint ${sync?.last_sync_at ? '' : 'never'}`}>
+                {formatSyncAge(sync)}
+                {sync?.conversation_count ? `，已存 ${sync.conversation_count} 场` : ''}
+              </small>
             </header>
             {item.exportUrl && (
               <a className="secondary" href={item.exportUrl} target="_blank" rel="noreferrer">
@@ -2104,7 +2132,8 @@ function ImportView({
               </button>
             )}
           </article>
-        ))}
+          )
+        })}
       </div>
       <Panel title="数据与备份">
         <div className="settings-readout">
@@ -2441,6 +2470,15 @@ function textToKeywords(value: string) {
 
 function keywordsToText(values: string[]) {
   return values.join('，')
+}
+
+function formatSyncAge(sync?: SourceSyncStatus) {
+  if (!sync || !sync.last_sync_at) return '从未同步'
+  const days = sync.days_since_sync
+  if (days === null || days === undefined) return '同步时间未知'
+  if (days === 0) return '今天已同步'
+  if (days === 1) return '昨天同步'
+  return `上次同步 ${days} 天前`
 }
 
 function sourceName(kind: string) {
