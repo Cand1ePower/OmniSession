@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     # 启动时 + 后台周期性自动增量重扫 Codex / Claude Code 会话目录(AIMEM_AUTO_RESCAN=0 关闭)。
     auto_rescan_enabled: bool = Field(default=True, validation_alias="AIMEM_AUTO_RESCAN")
     auto_rescan_interval_seconds: int = Field(default=300, validation_alias="AIMEM_AUTO_RESCAN_INTERVAL")
+    # 下载目录监听(AIMEM_DOWNLOAD_WATCH=0 关闭):自动识别新落地的平台导出包并导入。
+    download_watch_enabled: bool = Field(default=True, validation_alias="AIMEM_DOWNLOAD_WATCH")
+    download_watch_dir: Path | None = Field(default=None, validation_alias="AIMEM_DOWNLOAD_DIR")
+    download_watch_interval_seconds: int = Field(default=60, validation_alias="AIMEM_DOWNLOAD_WATCH_INTERVAL")
 
     model_config = SettingsConfigDict(env_prefix="AIMEM_", env_file=".env", extra="ignore")
 

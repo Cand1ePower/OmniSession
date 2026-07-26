@@ -82,7 +82,7 @@ from app.db.repository import (
     update_conversation_fields,
     update_todo_item,
 )
-from app.core import auto_rescan
+from app.core import auto_rescan, download_watch
 from app.core.llm_provider import LLMProviderError, build_llm_provider
 from app.core.embedding_provider import EmbeddingProviderError, build_embedding_provider
 from app.core.normalize import normalize_conversation
@@ -92,6 +92,7 @@ from app.importers.vendor_files import VendorImportError, parse_vendor_export
 from app.models.schemas import (
     AutoRescanStatus,
     ConversationDetail,
+    DownloadWatchStatus,
     ConversationAnalysis,
     ConversationAnalysisUpdateRequest,
     ConversationListItem,
@@ -209,6 +210,11 @@ def scan_claude_code(path: str | None = Query(default=None)) -> ImportTaskRespon
 @router.get("/imports/auto-rescan/status", response_model=AutoRescanStatus)
 def auto_rescan_status() -> AutoRescanStatus:
     return AutoRescanStatus(**auto_rescan.get_status())
+
+
+@router.get("/downloads/watch/status", response_model=DownloadWatchStatus)
+def download_watch_status() -> DownloadWatchStatus:
+    return DownloadWatchStatus(**download_watch.get_status())
 
 
 async def _import_uploaded_file(file: UploadFile, *, kind: str) -> ImportTaskResponse:

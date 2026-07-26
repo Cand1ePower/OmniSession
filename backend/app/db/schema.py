@@ -152,6 +152,17 @@ CREATE TABLE IF NOT EXISTS review_reports (
     UNIQUE(report_type, period_start, period_end)
 );
 
+CREATE TABLE IF NOT EXISTS watched_downloads (
+    path TEXT PRIMARY KEY,
+    mtime_ns INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    detected_kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    task_id INTEGER,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS embedding_index (
     conversation_id INTEGER PRIMARY KEY,
     content_hash TEXT NOT NULL,

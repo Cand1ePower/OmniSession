@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import advanced_router, router
 from app.config import settings
-from app.core import auto_rescan
+from app.core import auto_rescan, download_watch
 from app.db.connection import get_connection
 from app.db.schema import init_db
 
@@ -19,8 +19,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         init_db(connection)
     if settings.auto_rescan_enabled:
         auto_rescan.start()
+    if settings.download_watch_enabled:
+        download_watch.start()
     yield
     auto_rescan.stop()
+    download_watch.stop()
 
 
 def create_app() -> FastAPI:

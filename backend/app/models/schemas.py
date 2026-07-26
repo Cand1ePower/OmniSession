@@ -40,6 +40,24 @@ class AutoRescanStatus(BaseModel):
     sources: list[AutoRescanSource] = Field(default_factory=list)
 
 
+class DownloadWatchItem(BaseModel):
+    path: str
+    file_name: str
+    detected_kind: str
+    status: str
+    task_id: int | None = None
+    updated_at: str | None = None
+
+
+class DownloadWatchStatus(BaseModel):
+    enabled: bool
+    running: bool
+    directory: str
+    interval_seconds: int
+    last_checked_at: str | None = None
+    recent: list[DownloadWatchItem] = Field(default_factory=list)
+
+
 class ConversationListItem(BaseModel):
     id: int
     source_kind: str

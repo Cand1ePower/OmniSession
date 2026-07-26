@@ -91,6 +91,24 @@ type SourceSyncStatus = {
   days_since_sync?: number | null
 }
 
+type DownloadWatchItem = {
+  path: string
+  file_name: string
+  detected_kind: string
+  status: string
+  task_id?: number | null
+  updated_at?: string | null
+}
+
+type DownloadWatchStatus = {
+  enabled: boolean
+  running: boolean
+  directory: string
+  interval_seconds: number
+  last_checked_at?: string | null
+  recent: DownloadWatchItem[]
+}
+
 type DashboardResponse = {
   total_conversations: number
   total_messages: number
@@ -370,6 +388,7 @@ function App() {
   const [tags, setTags] = useState<TagStat[]>([])
   const [projects, setProjects] = useState<ProjectSummary[]>([])
   const [sourceStatus, setSourceStatus] = useState<SourceSyncStatus[]>([])
+  const [downloadWatch, setDownloadWatch] = useState<DownloadWatchStatus | null>(null)
   const [timeline, setTimeline] = useState<TimelineItem[]>([])
   const [reports, setReports] = useState<ReviewReport[]>([])
   const [searchResults, setSearchResults] = useState<EnhancedSearchResult[]>([])
@@ -427,6 +446,7 @@ function App() {
         loadTags(),
         loadProjects(),
         loadSourceStatus(),
+        loadDownloadWatch(),
         loadTimeline(),
         loadReports(),
         loadAppSettings(),
@@ -501,6 +521,12 @@ function App() {
     const response = await fetch(`${API_BASE}/sources/status`)
     if (!response.ok) throw new Error(`来源同步状态请求失败：${response.status}`)
     setSourceStatus((await response.json()) as SourceSyncStatus[])
+  }
+
+  async function loadDownloadWatch() {
+    const response = await fetch(`${API_BASE}/downloads/watch/status`)
+    if (!response.ok) throw new Error(`下载监听状态请求失败：${response.status}`)
+    setDownloadWatch((await response.json()) as DownloadWatchStatus)
   }
 
   async function loadTimeline(nextGrain = timelineGrain) {
@@ -1028,6 +1054,7 @@ function App() {
             importingKind={importingKind}
             health={health}
             syncStatus={sourceStatus}
+            downloadWatch={downloadWatch}
             appSettings={appSettings}
             backupInfo={backupInfo}
             restoringBackup={restoringBackup}
@@ -2047,6 +2074,7 @@ function ImportView({
   importingKind,
   health,
   syncStatus,
+  downloadWatch,
   appSettings,
   backupInfo,
   restoringBackup,
@@ -2061,6 +2089,7 @@ function ImportView({
   importingKind: ProviderKind | null
   health: 'checking' | 'ok' | 'offline'
   syncStatus: SourceSyncStatus[]
+  downloadWatch: DownloadWatchStatus | null
   appSettings: AppSettings | null
   backupInfo: BackupInfo | null
   restoringBackup: boolean
@@ -2135,6 +2164,46 @@ function ImportView({
           )
         })}
       </div>
+      <Panel title="下载目录监听">
+        {downloadWatch ? (
+          <>
+            <div className="settings-readout">
+              <span>
+                状态：
+                {downloadWatch.enabled
+                  ? downloadWatch.running
+                    ? '监听中'
+                    : '已启用（线程未运行）'
+                  : '已关闭（设 AIMEM_DOWNLOAD_WATCH=1 开启）'}
+              </span>
+              <span>目录：{downloadWatch.directory}</span>
+              <span>检查间隔：{downloadWatch.interval_seconds} 秒</span>
+              <span>最近检查：{downloadWatch.last_checked_at ? formatDate(downloadWatch.last_checked_at) : '尚未检查'}</span>
+            </div>
+            <p className="muted">
+              在 ChatGPT / Gemini / DeepSeek 网页端点完导出后，下载目录里新出现的导出包会被自动识别并导入；应用启动前就存在的文件不会被自动导入。
+            </p>
+            {downloadWatch.recent.length ? (
+              <div className="watch-list">
+                {downloadWatch.recent.map((item) => (
+                  <div className="watch-row" key={item.path}>
+                    <span className={`status-pill watch-${item.status}`}>{watchStatusName(item.status)}</span>
+                    <strong>{item.file_name}</strong>
+                    <small>
+                      {sourceName(item.detected_kind)}
+                      {item.updated_at ? ` · ${formatDate(item.updated_at)}` : ''}
+                    </small>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="muted">还没有发现过导出包。</p>
+            )}
+          </>
+        ) : (
+          <p className="muted">监听状态未加载。</p>
+        )}
+      </Panel>
       <Panel title="数据与备份">
         <div className="settings-readout">
           <span>数据库：{appSettings?.database_path ?? backupInfo?.database_path ?? '未知'}</span>
@@ -2479,6 +2548,19 @@ function formatSyncAge(sync?: SourceSyncStatus) {
   if (days === 0) return '今天已同步'
   if (days === 1) return '昨天同步'
   return `上次同步 ${days} 天前`
+}
+
+function watchStatusName(status: string) {
+  switch (status) {
+    case 'imported':
+      return '已自动导入'
+    case 'baseline':
+      return '启动前已存在'
+    case 'failed':
+      return '导入失败'
+    default:
+      return status
+  }
 }
 
 function sourceName(kind: string) {
