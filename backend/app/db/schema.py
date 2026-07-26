@@ -282,10 +282,39 @@ def _migrate_conversations(connection: sqlite3.Connection) -> None:
         """
     )
     _backfill_tags(connection)
+    _backfill_agent_projects(connection)
     connection.execute("CREATE INDEX IF NOT EXISTS idx_conversations_platform ON conversations(platform)")
     connection.execute("CREATE INDEX IF NOT EXISTS idx_conversations_created_at ON conversations(created_at)")
     connection.execute("CREATE INDEX IF NOT EXISTS idx_conversations_imported_at ON conversations(imported_at)")
     connection.execute("CREATE INDEX IF NOT EXISTS idx_conversations_analysis_status ON conversations(analysis_status)")
+
+
+def _backfill_agent_projects(connection: sqlite3.Connection) -> None:
+    """Codex / Claude Code 存量会话:没有项目归属的,按 metadata.cwd 的末级目录补上。"""
+    import re as _re
+
+    rows = connection.execute(
+        """
+        SELECT id, metadata_json FROM conversations
+        WHERE project = '' AND source_kind IN ('codex', 'claude_code')
+        """
+    ).fetchall()
+    project_names: set[str] = set()
+    for row in rows:
+        try:
+            metadata = json.loads(row["metadata_json"] or "{}")
+        except json.JSONDecodeError:
+            continue
+        cwd = str(metadata.get("cwd") or "").strip()
+        if not cwd:
+            continue
+        leaf = _re.split(r"[\\/]+", cwd.rstrip("\\/"))[-1]
+        if not leaf or leaf in (".", ".."):
+            continue
+        connection.execute("UPDATE conversations SET project = ? WHERE id = ?", (leaf, row["id"]))
+        project_names.add(leaf)
+    for name in project_names:
+        connection.execute("INSERT OR IGNORE INTO projects(name) VALUES (?)", (name,))
 
 
 def _seed_prompt_versions(connection: sqlite3.Connection) -> None:

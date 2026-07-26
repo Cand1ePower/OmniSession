@@ -282,6 +282,40 @@ def test_agent_sessions_use_real_titles_from_index(tmp_path: Path) -> None:
     assert result.conversations[0].title == "all-ai-in-ad"
 
 
+def test_agent_sessions_auto_project_from_cwd(tmp_path: Path) -> None:
+    from app.core.normalize import normalize_conversation
+
+    codex_dir = tmp_path / "sessions"
+    codex_dir.mkdir()
+    (codex_dir / "s.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps({"timestamp": "2026-07-26T01:00:00Z", "type": "session_meta", "payload": {"id": "cwd-1", "cwd": "Y:\\LLM\\ALL-ai-in"}}),
+                json.dumps(
+                    {
+                        "timestamp": "2026-07-26T01:01:00Z",
+                        "type": "response_item",
+                        "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "干活"}]},
+                    },
+                    ensure_ascii=False,
+                ),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    result = parse_agent_logs(codex_dir, source_kind="codex")
+    normalized = normalize_conversation(result.conversations[0], tag_rules=[], project_rules=[])
+    # cwd 末级目录即项目;Windows 与 POSIX 分隔符都要能切。
+    assert normalized.project == "ALL-ai-in"
+
+    posix = normalize_conversation(
+        result.conversations[0],
+        tag_rules=[],
+        project_rules=[],
+    )
+    assert posix.project == "ALL-ai-in"
+
+
 def test_parse_codex_jsonl_session(tmp_path: Path) -> None:
     session = tmp_path / "codex.jsonl"
     session.write_text(
