@@ -428,6 +428,7 @@ function App() {
   const [extensionStatus, setExtensionStatus] = useState<ExtensionStatus | null>(null)
   const [requestingSync, setRequestingSync] = useState<string | null>(null)
   const extensionRequestStatusRef = useRef<Map<number, string> | null>(null)
+  const detailPanelRef = useRef<HTMLElement | null>(null)
   const [timeline, setTimeline] = useState<TimelineItem[]>([])
   const [reports, setReports] = useState<ReviewReport[]>([])
   const [searchResults, setSearchResults] = useState<EnhancedSearchResult[]>([])
@@ -842,6 +843,11 @@ function App() {
     }
   }, [extensionStatus])
 
+  // 切换对话时边栏滚回顶部,避免继承上一场对话的滚动位置。
+  useEffect(() => {
+    detailPanelRef.current?.scrollTo({ top: 0 })
+  }, [selectedId])
+
   useEffect(() => {
     if (!selectedId) {
       setDetail(null)
@@ -1194,7 +1200,7 @@ function App() {
         onClick={() => setSelectedId(null)}
         aria-hidden={!selectedId}
       />
-      <aside className={`detail ${selectedId ? 'open' : ''}`} aria-hidden={!selectedId}>
+      <aside className={`detail ${selectedId ? 'open' : ''}`} aria-hidden={!selectedId} ref={detailPanelRef}>
         <DetailView
           detail={detail}
           loading={loadingDetail}
@@ -2467,6 +2473,7 @@ function DetailView({
   const [summaryInput, setSummaryInput] = useState('')
   const [tagsInput, setTagsInput] = useState('')
   const [projectInput, setProjectInput] = useState('')
+  const [showEdit, setShowEdit] = useState(false)
   const [showProcess, setShowProcess] = useState(false)
   const [expandedGroups, setExpandedGroups] = useState<Set<number>>(new Set())
   const messageSegments = useMemo(() => segmentMessages(detail?.messages ?? []), [detail?.messages])
@@ -2480,6 +2487,7 @@ function DetailView({
     setSummaryInput(detail?.summary ?? '')
     setTagsInput((detail?.tags ?? []).join('，'))
     setProjectInput(detail?.project ?? '')
+    setShowEdit(false)
     setShowProcess(false)
     setExpandedGroups(new Set())
   }, [detail?.id, detail?.title, detail?.summary, detail?.project, detail?.tags])
@@ -2501,74 +2509,89 @@ function DetailView({
   }
   return (
     <>
+      {/* sticky 头部只留一行:标题 + 操作。其余信息随内容滚动,把空间还给阅读。 */}
       <header className="detail-header">
-        <button type="button" className="close" onClick={onClose}>
-          关闭
-        </button>
-        <a className="secondary compact-button detail-export" href={`${API_BASE}/exports/conversations/${detail.id}/markdown`} target="_blank" rel="noreferrer">
-          导出 Markdown
-        </a>
-        <p className="eyebrow">{detail.platform}</p>
-        <h2>{detail.title}</h2>
-        <div className="detail-meta">
-          <span>{detail.source_type}</span>
-          <span>{detail.message_count} 条消息</span>
-          <span>用户 {detail.user_message_count}</span>
-          <span>AI {detail.assistant_message_count}</span>
+        <div className="detail-title">
+          <p className="eyebrow">
+            {detail.platform} · {detail.message_count} 条消息（用户 {detail.user_message_count} / AI {detail.assistant_message_count}）
+          </p>
+          <h2>{detail.title}</h2>
         </div>
-        <div className="project-assign">
-          <input list="project-names" value={projectInput} onChange={(event) => setProjectInput(event.target.value)} placeholder="所属项目" />
-          <datalist id="project-names">
-            {projects.map((project) => (
-              <option key={project.name} value={project.name} />
-            ))}
-          </datalist>
-          <button className="secondary" type="button" onClick={() => onAssignProject(detail.id, projectInput.trim())}>
-            保存项目
+        <div className="detail-actions">
+          <a className="secondary compact-button" href={`${API_BASE}/exports/conversations/${detail.id}/markdown`} target="_blank" rel="noreferrer">
+            导出 MD
+          </a>
+          <button type="button" className="close" onClick={onClose}>
+            关闭
           </button>
-        </div>
-        <div className="tags">
-          {detail.tags.map((tag) => (
-            <span key={tag}>{tag}</span>
-          ))}
         </div>
       </header>
-      <section className="analysis-detail detail-edit">
-        <header>
-          <div>
-            <p className="eyebrow">手动修正</p>
-            <h3>对话资产字段</h3>
-          </div>
-          <button
-            className="secondary"
-            type="button"
-            onClick={() =>
-              onSaveConversation(detail.id, {
-                title: titleInput,
-                summary: summaryInput,
-                tags: splitMultivalue(tagsInput),
-                project: projectInput.trim(),
-              })
-            }
-          >
-            保存修正
+      <section className="detail-subhead">
+        <div className="subhead-line">
+          <span>{detail.source_type}</span>
+          <span>项目：{detail.project || '未归档'}</span>
+          {detail.tags.slice(0, 6).map((tag) => (
+            <span className="subhead-tag" key={tag}>
+              {tag}
+            </span>
+          ))}
+          <button className="linklike" type="button" onClick={() => setShowEdit((current) => !current)}>
+            {showEdit ? '收起编辑' : '编辑标题 / 标签 / 项目'}
           </button>
-        </header>
-        <div className="edit-grid">
-          <label>
-            标题
-            <input value={titleInput} onChange={(event) => setTitleInput(event.target.value)} />
-          </label>
-          <label>
-            标签
-            <input value={tagsInput} onChange={(event) => setTagsInput(event.target.value)} placeholder="用逗号或换行分隔" />
-          </label>
-          <label className="wide">
-            摘要
-            <textarea value={summaryInput} onChange={(event) => setSummaryInput(event.target.value)} rows={3} />
-          </label>
         </div>
       </section>
+      {showEdit && (
+        <section className="analysis-detail detail-edit">
+          <header>
+            <div>
+              <p className="eyebrow">手动修正</p>
+              <h3>对话资产字段</h3>
+            </div>
+            <button
+              className="secondary"
+              type="button"
+              onClick={() =>
+                onSaveConversation(detail.id, {
+                  title: titleInput,
+                  summary: summaryInput,
+                  tags: splitMultivalue(tagsInput),
+                  project: projectInput.trim(),
+                })
+              }
+            >
+              保存修正
+            </button>
+          </header>
+          <div className="edit-grid">
+            <label>
+              标题
+              <input value={titleInput} onChange={(event) => setTitleInput(event.target.value)} />
+            </label>
+            <label>
+              标签
+              <input value={tagsInput} onChange={(event) => setTagsInput(event.target.value)} placeholder="用逗号或换行分隔" />
+            </label>
+            <label className="wide">
+              摘要
+              <textarea value={summaryInput} onChange={(event) => setSummaryInput(event.target.value)} rows={3} />
+            </label>
+            <label className="wide">
+              所属项目
+              <span className="project-assign">
+                <input list="project-names" value={projectInput} onChange={(event) => setProjectInput(event.target.value)} placeholder="所属项目" />
+                <datalist id="project-names">
+                  {projects.map((project) => (
+                    <option key={project.name} value={project.name} />
+                  ))}
+                </datalist>
+                <button className="secondary" type="button" onClick={() => onAssignProject(detail.id, projectInput.trim())}>
+                  保存项目
+                </button>
+              </span>
+            </label>
+          </div>
+        </section>
+      )}
       <div className="messages">
         {detail.summary && (
           <article className="message summary">
