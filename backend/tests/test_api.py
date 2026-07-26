@@ -671,6 +671,80 @@ def test_tags_projects_analysis_queue_prompts_and_llm_settings(tmp_path: Path, m
     assert conversation_id in {item["id"] for item in restored}
 
 
+def _write_chatgpt_export_zip(path: Path, *, conversation_id: str, title: str, text: str) -> None:
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(
+            "conversations.json",
+            json.dumps(
+                [
+                    {
+                        "id": conversation_id,
+                        "title": title,
+                        "messages": [
+                            {"id": "m1", "role": "user", "content": {"parts": [text]}},
+                            {"id": "m2", "role": "assistant", "content": {"parts": ["回复:" + text]}},
+                        ],
+                    }
+                ],
+                ensure_ascii=False,
+            ),
+        )
+
+
+def test_download_watcher_imports_only_new_export_packages(tmp_path: Path) -> None:
+    from app.core import download_watch
+
+    settings.database_path = tmp_path / "download-watch.sqlite3"
+    with get_connection(settings.database_path) as connection:
+        init_db(connection)
+
+    watch_dir = tmp_path / "downloads"
+    watch_dir.mkdir()
+
+    # 启动前就存在的导出包:记 baseline,不自动导入。
+    old_zip = watch_dir / "old-export.zip"
+    _write_chatgpt_export_zip(old_zip, conversation_id="conv-old", title="旧导出", text="旧内容")
+    assert download_watch.record_baseline(watch_dir) == 1
+    assert download_watch.check_once(watch_dir, min_age_seconds=0) == []
+
+    client = TestClient(app)
+    assert client.get("/api/conversations").json() == []
+
+    # 启动后新落地的 ChatGPT 导出包:自动识别并导入。
+    new_zip = watch_dir / "chatgpt-export-2026.zip"
+    _write_chatgpt_export_zip(new_zip, conversation_id="conv-new", title="新导出", text="新内容")
+    events = download_watch.check_once(watch_dir, min_age_seconds=0)
+    assert len(events) == 1
+    assert events[0]["kind"] == "chatgpt"
+    assert events[0]["status"] == "imported"
+
+    conversations = client.get("/api/conversations").json()
+    assert len(conversations) == 1
+    assert conversations[0]["title"] == "新导出"
+
+    # 同一文件不重复导入。
+    assert download_watch.check_once(watch_dir, min_age_seconds=0) == []
+
+    # 无关 zip(没有 conversations.json、名字也不匹配)不导入。
+    with zipfile.ZipFile(watch_dir / "random.zip", "w") as archive:
+        archive.writestr("readme.txt", "nothing")
+    assert download_watch.check_once(watch_dir, min_age_seconds=0) == []
+    assert len(client.get("/api/conversations").json()) == 1
+
+    # 识别规则:takeout 名字 → gemini(按名字判定,在打开 zip 之前);deepseek 名字 → deepseek。
+    assert download_watch.detect_kind(Path("takeout-20260726.zip")) == "gemini"
+    assert download_watch.detect_kind(Path("deepseek-chat-history.zip")) == "deepseek"
+    assert download_watch.detect_kind(Path("setup.exe")) is None
+
+    status_response = client.get("/api/downloads/watch/status")
+    assert status_response.status_code == 200
+    body = status_response.json()
+    assert body["interval_seconds"] >= 1
+    statuses = {item["file_name"]: item["status"] for item in body["recent"]}
+    assert statuses["old-export.zip"] == "baseline"
+    assert statuses["chatgpt-export-2026.zip"] == "imported"
+
+
 def test_agent_rescan_replaces_existing_conversation(tmp_path: Path) -> None:
     settings.database_path = tmp_path / "replace.sqlite3"
     with get_connection(settings.database_path) as connection:
