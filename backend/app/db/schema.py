@@ -290,8 +290,16 @@ def _migrate_conversations(connection: sqlite3.Connection) -> None:
 
 
 def _backfill_agent_projects(connection: sqlite3.Connection) -> None:
-    """Codex / Claude Code 存量会话:没有项目归属的,按 metadata.cwd 的末级目录补上。"""
-    import re as _re
+    """Codex / Claude Code 存量会话:没有项目归属的,按 metadata.cwd 的末级目录补上。
+
+    只跑一次(app_settings 打标):否则用户刻意清空某个会话的项目会在每次启动被重新填回。
+    """
+    marker = connection.execute(
+        "SELECT 1 FROM app_settings WHERE key = 'agent_project_backfill_v1'"
+    ).fetchone()
+    if marker is not None:
+        return
+    from app.core.normalize import project_from_cwd
 
     rows = connection.execute(
         """
@@ -305,16 +313,16 @@ def _backfill_agent_projects(connection: sqlite3.Connection) -> None:
             metadata = json.loads(row["metadata_json"] or "{}")
         except json.JSONDecodeError:
             continue
-        cwd = str(metadata.get("cwd") or "").strip()
-        if not cwd:
-            continue
-        leaf = _re.split(r"[\\/]+", cwd.rstrip("\\/"))[-1]
-        if not leaf or leaf in (".", ".."):
+        leaf = project_from_cwd(str(metadata.get("cwd") or ""))
+        if not leaf:
             continue
         connection.execute("UPDATE conversations SET project = ? WHERE id = ?", (leaf, row["id"]))
         project_names.add(leaf)
     for name in project_names:
         connection.execute("INSERT OR IGNORE INTO projects(name) VALUES (?)", (name,))
+    connection.execute(
+        "INSERT OR REPLACE INTO app_settings(key, value_json, updated_at) VALUES ('agent_project_backfill_v1', '{}', CURRENT_TIMESTAMP)"
+    )
 
 
 def _seed_prompt_versions(connection: sqlite3.Connection) -> None:

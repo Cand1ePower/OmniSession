@@ -26,21 +26,30 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             pass
         connection.commit()
     # 自动备份可能要压缩几百 MB 的库,放后台线程,绝不阻塞启动。
-    threading.Thread(target=_safe_auto_backup, name="auto-backup", daemon=True).start()
+    # 每小时评估一次(7 天间隔在 maybe_auto_backup 内部把关),长期运行的进程也能守住每周节奏。
+    _backup_stop.clear()
+    threading.Thread(target=_auto_backup_loop, name="auto-backup", daemon=True).start()
     if settings.auto_rescan_enabled:
         auto_rescan.start()
     if settings.download_watch_enabled:
         download_watch.start()
     yield
+    _backup_stop.set()
     auto_rescan.stop()
     download_watch.stop()
 
 
-def _safe_auto_backup() -> None:
-    try:
-        auto_backup.maybe_auto_backup()
-    except Exception:  # noqa: BLE001 - 自动备份失败不能影响应用
-        pass
+_backup_stop = threading.Event()
+
+
+def _auto_backup_loop() -> None:
+    while True:
+        try:
+            auto_backup.maybe_auto_backup()
+        except Exception:  # noqa: BLE001 - 自动备份失败不能影响应用
+            pass
+        if _backup_stop.wait(3600):
+            return
 
 
 def create_app() -> FastAPI:

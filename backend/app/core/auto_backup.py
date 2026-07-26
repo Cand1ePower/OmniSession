@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import io
 import json
+import sqlite3
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from app.config import settings
 from app.db.connection import get_connection, transaction
@@ -17,13 +19,29 @@ BACKUP_PREFIX = "omnisession-backup-"
 
 
 def build_backup_bytes() -> bytes:
-    """构建备份 ZIP(与手动「导出备份」完全同构:数据库 + 配置元数据)。"""
+    """构建备份 ZIP(与手动「导出备份」完全同构:数据库 + 配置元数据)。
+
+    数据库快照必须用 sqlite 的在线 backup API:WAL 模式下直接拷贝文件,
+    并发写入(启动初扫等)触发 checkpoint 时会得到撕裂的、无法恢复的备份。
+    """
     database_path = settings.database_path
-    with get_connection() as connection:
-        connection.execute("PRAGMA wal_checkpoint(FULL)")
+    with NamedTemporaryFile(delete=False, suffix=".sqlite3", dir=database_path.parent) as tmp:
+        snapshot_path = Path(tmp.name)
+    try:
+        source = sqlite3.connect(database_path, timeout=30)
+        destination = sqlite3.connect(snapshot_path)
+        try:
+            source.backup(destination)  # 加正确的锁,含 WAL 内容,写入期间快照仍一致
+        finally:
+            destination.close()
+            source.close()
+        snapshot_bytes = snapshot_path.read_bytes()
+    finally:
+        snapshot_path.unlink(missing_ok=True)
+
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        archive.write(database_path, "conversations.sqlite3")
+        archive.writestr("conversations.sqlite3", snapshot_bytes)
         with get_connection() as connection:
             metadata = {
                 "app": settings.app_name,
@@ -80,7 +98,10 @@ def maybe_auto_backup() -> Path | None:
     target.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     path = target / f"{BACKUP_PREFIX}{stamp}.zip"
-    path.write_bytes(build_backup_bytes())
+    # 先写 .tmp 再改名:磁盘满/中途退出不会留下能污染滚动清理的半截 zip。
+    partial = path.with_suffix(".zip.tmp")
+    partial.write_bytes(build_backup_bytes())
+    partial.replace(path)
     mark_backup_done(auto=True)
 
     # 滚动保留:按文件名(含时间戳)排序,删最旧的。

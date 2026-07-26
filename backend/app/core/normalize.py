@@ -29,6 +29,25 @@ USER_ROLES = {"user", "human"}
 ASSISTANT_ROLES = {"assistant", "ai", "bot", "model", "gemini", "deepseek"}
 
 
+def project_from_cwd(cwd: str) -> str:
+    """cwd 末级目录名作为项目;盘符根、用户主目录、超长名等无信息量的情况返回空。"""
+    cwd = (cwd or "").strip()
+    if not cwd:
+        return ""
+    parts = [part for part in re.split(r"[\\/]+", cwd) if part]
+    if not parts:
+        return ""
+    leaf = parts[-1]
+    if leaf in (".", "..") or len(leaf) > 60:
+        return ""
+    if re.fullmatch(r"[A-Za-z]:", leaf):  # 盘符根,如 C:
+        return ""
+    parent = parts[-2].lower() if len(parts) >= 2 else ""
+    if parent in ("users", "home"):  # C:\Users\<用户名> / /home/<用户名>:主目录不是项目
+        return ""
+    return leaf
+
+
 def normalize_conversation(
     conversation: ImportedConversation,
     *,
@@ -45,11 +64,7 @@ def normalize_conversation(
     project = conversation.project or apply_project_rules(rule_text, project_rules)
     if not project and conversation.source_kind in ("codex", "claude_code"):
         # 本机 agent 会话的工作目录就是天然的项目归属,比任何关键词规则都准。
-        cwd = safe_text((conversation.metadata or {}).get("cwd"))
-        if cwd:
-            leaf = re.split(r"[\\/]+", cwd.rstrip("\\/"))[-1]
-            if leaf and leaf not in (".", ".."):
-                project = leaf
+        project = project_from_cwd(safe_text((conversation.metadata or {}).get("cwd")))
     user_count = sum(1 for message in messages if message.role == "user")
     assistant_count = sum(1 for message in messages if message.role == "assistant")
     metadata = {

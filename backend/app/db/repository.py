@@ -239,6 +239,13 @@ def _replace_conversation(
     source_id: int,
     conversation: ImportedConversation,
 ) -> None:
+    # 保留用户已设置的项目与收藏:重扫替换只更新内容,不覆盖人工归档。
+    existing = connection.execute(
+        "SELECT project FROM conversations WHERE id = ?", (conversation_id,)
+    ).fetchone()
+    incoming_project = conversation.project
+    if existing is not None and existing["project"]:
+        incoming_project = existing["project"]
     connection.execute(
         """
         UPDATE conversations
@@ -265,7 +272,7 @@ def _replace_conversation(
             conversation.raw_content,
             conversation.clean_content,
             _json(conversation.tags or []),
-            conversation.project,
+            incoming_project,
             conversation.summary,
             conversation.analysis_status,
             conversation.analysis_error,
@@ -538,7 +545,8 @@ def search_messages(
         except sqlite3.OperationalError:
             pass
 
-    escaped = query.strip().replace("%", r"\%").replace("_", r"\_")
+    # 反斜杠必须最先转义(顺序敏感),否则含 \ 的查询会被 LIKE 的 ESCAPE 吞掉。
+    escaped = query.strip().replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
     return list(
         connection.execute(
             """
@@ -637,14 +645,17 @@ def enhanced_search(
             continue
         score, match_type, snippet = sorted(matches, key=lambda item: item[0], reverse=True)[0]
         # 内容命中时定位到第一条命中消息,前端可以直接滚动到那句话。
+        # 用 Python casefold 扫描而不是 LIKE:避开 LIKE 的反斜杠转义坑与非 ASCII 大小写问题,
+        # 与上面的匹配判定保持同一套语义。
         message_id = None
         if match_type in ("clean_content", "raw_content"):
-            escaped = terms[0].replace("%", r"\%").replace("_", r"\_")
-            hit = connection.execute(
-                "SELECT id FROM messages WHERE conversation_id = ? AND content LIKE ? ESCAPE '\\' ORDER BY ordinal LIMIT 1",
-                (row["id"], f"%{escaped}%"),
-            ).fetchone()
-            message_id = int(hit["id"]) if hit else None
+            for message_row in connection.execute(
+                "SELECT id, content FROM messages WHERE conversation_id = ? ORDER BY ordinal",
+                (row["id"],),
+            ):
+                if terms[0] in str(message_row["content"] or "").casefold():
+                    message_id = int(message_row["id"])
+                    break
         results.append(
             {
                 "conversation_id": row["id"],
@@ -1264,7 +1275,10 @@ def update_conversation_fields(
         params.append(project)
     if not fields:
         return get_conversation(connection, conversation_id) is not None
-    fields.append("updated_at = CURRENT_TIMESTAMP")
+    # 仅切换收藏不属于内容变化,不 bump updated_at,避免"最近活动"排序被打乱。
+    content_changed = any(value is not None for value in (title, summary, tags, project))
+    if content_changed:
+        fields.append("updated_at = CURRENT_TIMESTAMP")
     params.append(conversation_id)
     cursor = connection.execute(
         f"UPDATE conversations SET {', '.join(fields)} WHERE id = ?",

@@ -425,6 +425,7 @@ function App() {
   const extensionRequestStatusRef = useRef<Map<number, string> | null>(null)
   const detailPanelRef = useRef<HTMLElement | null>(null)
   const targetMessageRef = useRef<number | null>(null)
+  const detailQueryRef = useRef('')
   const [timeline, setTimeline] = useState<TimelineItem[]>([])
   const [reports, setReports] = useState<ReviewReport[]>([])
   const [searchResults, setSearchResults] = useState<EnhancedSearchResult[]>([])
@@ -818,8 +819,11 @@ function App() {
   }, [extensionStatus])
 
   // 切换对话时边栏滚回顶部,避免继承上一场对话的滚动位置。
+  // 非搜索入口打开时,命中导航使用对话库的筛选词(而不是残留的搜索页关键词)。
   useEffect(() => {
     detailPanelRef.current?.scrollTo({ top: 0 })
+    if (targetMessageRef.current === null) detailQueryRef.current = query.trim()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId])
 
   useEffect(() => {
@@ -887,19 +891,23 @@ function App() {
   }
 
   async function toggleStar(conversationId: number, next: boolean) {
-    const response = await fetch(`${API_BASE}/conversations/${conversationId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ starred: next }),
-    })
-    if (!response.ok) {
-      setError(`收藏操作失败：${response.status}`)
-      return
+    try {
+      const response = await fetch(`${API_BASE}/conversations/${conversationId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ starred: next }),
+      })
+      if (!response.ok) {
+        setError(`收藏操作失败：${response.status}`)
+        return
+      }
+      // 只更新 starred 字段,不整体替换 detail:避免打断正在进行的编辑/展开状态。
+      setDetail((current) => (current && current.id === conversationId ? { ...current, starred: next } : current))
+      setConversations((current) => current.map((item) => (item.id === conversationId ? { ...item, starred: next } : item)))
+      if (starredOnly && !next) void loadConversations()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '收藏操作失败')
     }
-    const data = (await response.json()) as ConversationDetail
-    setDetail((current) => (current && current.id === conversationId ? data : current))
-    setConversations((current) => current.map((item) => (item.id === conversationId ? { ...item, starred: next } : item)))
-    if (starredOnly && !next) void loadConversations()
   }
 
   async function assignProject(conversationId: number, project: string) {
@@ -995,6 +1003,7 @@ function App() {
 
   function openSearchHit(conversationId: number, messageId: number | null) {
     targetMessageRef.current = messageId
+    detailQueryRef.current = enhancedQuery.trim()
     setSelectedId(conversationId)
   }
 
@@ -1062,6 +1071,7 @@ function App() {
                 setPlatformFilter('')
                 setProjectFilter('')
                 setQuery('')
+                setStarredOnly(false)
                 setSort('imported_desc')
                 setView('conversations')
               }}
@@ -1070,6 +1080,7 @@ function App() {
               <span>
                 新增 {task.imported_items}，跳过 {task.skipped_items}，状态 {task.status}
               </span>
+              {task.error_message && <small className="notice-error">{task.error_message.slice(0, 120)}</small>}
               <small>点击查看最近导入的对话 →</small>
             </button>
           )}
@@ -1199,7 +1210,7 @@ function App() {
         <DetailView
           detail={detail}
           loading={loadingDetail}
-          query={enhancedQuery || query}
+          query={detailQueryRef.current}
           projects={projects}
           targetMessageId={targetMessageRef.current}
           onTargetConsumed={() => {
@@ -2451,17 +2462,46 @@ function DetailView({
   function scrollToMessage(messageId: number) {
     const message = detail?.messages.find((item) => item.id === messageId)
     if (message && !isDialogueRole(message.role)) setShowProcess(true)
-    window.setTimeout(() => {
+    // 目标可能在刚展开的折叠组里,元素要等重渲染后才存在:重试等待而不是一锤子 120ms。
+    let attempts = 0
+    const tryScroll = () => {
       const el = document.getElementById(`msg-${messageId}`)
       if (el) {
         el.scrollIntoView({ block: 'center' })
         el.classList.add('flash')
         window.setTimeout(() => el.classList.remove('flash'), 1600)
+        return
       }
-    }, 120)
+      attempts += 1
+      if (attempts < 10) window.setTimeout(tryScroll, 150)
+    }
+    window.setTimeout(tryScroll, 120)
   }
 
+  const messageSegments = useMemo(() => segmentMessages(detail?.messages ?? []), [detail?.messages])
+  const processCount = useMemo(
+    () => messageSegments.filter((segment) => segment.kind === 'process').reduce((total, segment) => total + segment.messages.length, 0),
+    [messageSegments],
+  )
+
+  // 编辑草稿只跟随字段值变化(不含 tags:它每次响应都是新数组,会把星标操作误判成内容变化)。
+  useEffect(() => {
+    setTitleInput(detail?.title ?? '')
+    setSummaryInput(detail?.summary ?? '')
+    setProjectInput(detail?.project ?? '')
+  }, [detail?.id, detail?.title, detail?.summary, detail?.project])
+
+  // 折叠/编辑等 UI 状态只在切换对话时重置——收藏切换、保存修正都不应打断阅读。
+  useEffect(() => {
+    setShowEdit(false)
+    setShowProcess(false)
+    setExpandedGroups(new Set())
+    setHitIndex(0)
+  }, [detail?.id])
+
   // 从搜索结果进来:直接滚动到命中的那条消息。
+  // 必须声明在 UI 重置 effect 之后:同一次提交里两个 effect 都会跑,
+  // 后声明者后执行,这里的 setShowProcess(true) 才不会被上面的 false 覆盖。
   useEffect(() => {
     if (!detail || !targetMessageId) return
     const index = hitIds.indexOf(targetMessageId)
@@ -2470,21 +2510,6 @@ function DetailView({
     onTargetConsumed()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detail?.id])
-
-  const messageSegments = useMemo(() => segmentMessages(detail?.messages ?? []), [detail?.messages])
-  const processCount = useMemo(
-    () => messageSegments.filter((segment) => segment.kind === 'process').reduce((total, segment) => total + segment.messages.length, 0),
-    [messageSegments],
-  )
-
-  useEffect(() => {
-    setTitleInput(detail?.title ?? '')
-    setSummaryInput(detail?.summary ?? '')
-    setProjectInput(detail?.project ?? '')
-    setShowEdit(false)
-    setShowProcess(false)
-    setExpandedGroups(new Set())
-  }, [detail?.id, detail?.title, detail?.summary, detail?.project, detail?.tags])
 
   if (!detail && !loading) {
     return (

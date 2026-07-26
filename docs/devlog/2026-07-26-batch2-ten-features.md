@@ -32,3 +32,25 @@
 
 - 新增测试 4 个:搜索定位/多词/时间过滤(走真实导入管道)、收藏往返与过滤、cwd 归项目(Windows 路径)、自动备份(默认关/包内容/间隔/滚动保留/手动导出共用)。
 - 合并后启动 ultracode 多路对抗审查(后端正确性/React 正确性/跨层一致性/数据安全 四维 → 逐条对抗验证),确认项修复后记录于下方补充节。
+
+## 对抗审查结果与修复(33 agents,29 条确认,去重后 14 个独立问题,全部修复)
+
+**HIGH(4 个):**
+
+1. **备份可能悄悄损坏**:原实现直接拷贝 WAL 模式下的库文件,并发写入(启动初扫)触发 checkpoint 时会得到撕裂的、无法恢复的备份——这正是备份功能存在的意义所在的反面。改用 sqlite 在线 backup API 做一致性快照;另加 `.tmp` 写入+改名,磁盘满/中途退出不会留下污染滚动清理的半截 zip。
+2. **CSS 合并丢了两个闭合括号**(`@keyframes hit-flash` 与 `.notice.clickable small`):build 居然容忍(PostCSS 在文件尾自动闭合),但运行时其后约 780 行样式全部嵌进动画块失效——**审查抓到了 build 抓不到的真实产线问题**。已补齐,括号平衡回 0。
+3. **恢复旧版本备份后全站 500**:restore 不跑 schema 迁移,恢复无 starred 列的旧备份后所有对话接口炸到重启。restore 完成后立即执行幂等 init_db。
+4. **搜索定位对折叠消息静默失效**:定位 effect 声明在 UI 重置 effect 之前,同一提交里 `setShowProcess(true)` 被后执行的 `false` 覆盖。调整 effect 声明顺序(注释说明这是刻意的),滚动改为最多 10 次×150ms 的重试等待。
+
+**MEDIUM(6 个):**
+
+5. 自动备份只在启动时评估一次 → 改为每小时评估的常驻循环(7 天闸门在函数内部),长期运行的进程也守得住周节奏,开关改动即时生效。
+6. cwd 回填每次启动都跑,会把用户刻意清空的项目填回去 → 改为一次性(app_settings 打标);重扫替换会覆盖用户手动改的项目 → `_replace_conversation` 保留已有非空项目。
+7. cwd 垃圾项目名(`C:`、用户主目录名)→ 新增 `project_from_cwd` 守卫(盘符根/Users 与 home 直下/超长名返回空),normalize 与回填共用,配单测。
+8. LIKE 转义漏反斜杠(含 `\` 的查询定位错乱)→ 消息定位改为 Python casefold 扫描(同时解决非 ASCII 大小写问题);`search_messages` 的转义补上反斜杠优先。
+9. 星标切换整体替换 detail 对象 + effect 依赖数组里的 tags 数组恒新 → 收藏会清空编辑草稿、收起展开的过程记录。改为只 patch starred 字段;草稿同步与 UI 重置拆成两个 effect(后者只认 id 变化)。
+10. 恢复旧备份/星标 bump updated_at 打乱"最近活动"排序 → 仅收藏变化不再更新 updated_at。
+
+**LOW(修复的)**:命中导航词源(记录"带你进来的搜索词",不再用 `enhancedQuery || query` 的错误优先级)、可点击导入通知补 starredOnly 重置与错误信息展示、toggleStar 补 try/catch、hitIndex 换会话重置。**LOW(接受不改)**:滚动清理只删 `omnisession-backup-` 前缀文件(用户往备份目录放同前缀文件会被清理——已在此记录为设计边界);message_id 逐会话扫描的性能(限定单会话、命中路径,实测可忽略)。
+
+修复后:37 tests 全绿,tsc + vite build 通过,CSS 括号平衡 0。

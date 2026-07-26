@@ -282,6 +282,19 @@ def test_agent_sessions_use_real_titles_from_index(tmp_path: Path) -> None:
     assert result.conversations[0].title == "all-ai-in-ad"
 
 
+def test_project_from_cwd_guards() -> None:
+    from app.core.normalize import project_from_cwd
+
+    assert project_from_cwd("Y:\\LLM\\ALL-ai-in") == "ALL-ai-in"
+    assert project_from_cwd("/home/user/myproj") == "myproj"
+    # 无信息量的路径不应变成项目名:盘符根、用户主目录、空值。
+    assert project_from_cwd("C:\\") == ""
+    assert project_from_cwd("C:") == ""
+    assert project_from_cwd("C:\\Users\\Foo") == ""
+    assert project_from_cwd("/home/foo") == ""
+    assert project_from_cwd("") == ""
+
+
 def test_agent_sessions_auto_project_from_cwd(tmp_path: Path) -> None:
     from app.core.normalize import normalize_conversation
 

@@ -1554,6 +1554,8 @@ select:disabled {
     outline-offset: 2px;
     background: transparent;
   }
+}
+
 /* 收藏星标 */
 .conversation-card {
   position: relative;
@@ -1713,6 +1715,12 @@ select:disabled {
 
 .notice.clickable small {
   color: var(--accent-strong);
+}
+
+.notice.clickable .notice-error {
+  color: var(--danger);
+}
+
 /* 报告图表 */
 .report-charts {
   display: grid;

@@ -15,6 +15,7 @@ from fastapi import APIRouter, File, Header, HTTPException, Query, Response, Upl
 
 from app.config import settings
 from app.db.connection import get_connection, transaction
+from app.db.schema import init_db
 from app.db.repository import (
     assign_conversation_project,
     analysis_queue_summary,
@@ -1440,6 +1441,10 @@ async def restore_backup(file: UploadFile = File(...)) -> BackupInfo:
             target.with_name(f"{target.name}{suffix}").unlink(missing_ok=True)
         except PermissionError:
             pass
+    # 恢复的可能是旧版本库(比如没有 starred 列):立刻跑一遍幂等迁移,否则接口会 500 到下次重启。
+    with get_connection() as connection:
+        init_db(connection)
+        connection.commit()
     return backup_info()
 
 
