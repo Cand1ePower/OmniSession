@@ -36,8 +36,21 @@
 - `auto_rescan` 在函数内延迟导入 `app.api.routes`,避免 core→api 的模块级循环依赖;正式分层重构留给以后(见遗留)。
 - 现有测试用 `TestClient(app)` 不带 context manager,不触发 lifespan,所以测试里线程不会启动,不会扫到真实的 `%USERPROFILE%` 目录。
 
+## 合并后真实数据验证(2026-07-26)
+
+用本机真实目录 + 临时库同步跑了一次 `check_and_rescan_once()`:
+
+- `~/.codex/sessions`(94 个 jsonl,363MB):status=partial,导入 91 个会话(个别损坏文件按宽容策略记入错误列表,不中断);
+- `~/.claude/projects`(14 个 jsonl,11MB):status=success,导入 14 个;
+- **首轮耗时 89 秒**(守护线程内运行,应用启动不被阻塞,期间 API 正常响应);
+- **第二轮 0.02 秒**(指纹命中,完全跳过)——增量机制符合预期;
+- 落库 76 场(imported 105 项中同一会话的多个 rollout 被按 source_conversation_id 替换合并),库文件 693MB(保留 raw_json/raw_content 是备份定位的既定设计)。
+
+结论:首次启动会有一次分钟级的后台初扫(数据量大时),之后近乎零成本。
+
 ## 遗留
 
 - `_scan_agent_logs`/`_persist_parse_result` 应从 routes.py 下沉到 core 层,让 auto_rescan 不必反向引用 API 模块。
+- 目录指纹变了就全量重parse(363MB ≈ 89 秒):活跃使用 Codex 时每 5 分钟就会全量重扫一次。下一步优化方向是**按文件级指纹只重parse变化的文件**,预计把常态重扫降到秒级。
 - UI 上暴露"自动重扫开关/状态"可以挂在导入页,等三个分支合并后统一做。
 - 合并到 main 后需在 `docs/PLAN.md` 进度日志补一行。
