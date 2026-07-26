@@ -100,7 +100,8 @@ npm run build
 - 2026-07-26 确认产品定位(聚合/备份/检索三环节)与砍留决策(见第二节)。
 - 2026-07-26 确认复盘形态:统计优先、LLM 可选;确认扩展按需拉取架构(见 Phase 4)。
 - 2026-07-26 产出本交接文档与 Phase 1 实施清单。
-- [ ] Phase 1 后端:advanced_router 降级 + 测试通过
-- [ ] Phase 1 前端:导航收敛 + 构建通过
-- [ ] Phase 1 文档:README / desktop README 更新
-- [ ] Phase 1 验证:pytest + npm run build + 冒烟,提交 git
+- [x] Phase 1 后端:advanced_router 降级 + 测试通过(2026-07-26,22 个进阶端点移入 advanced_router,pytest 25 全绿)
+- [x] Phase 1 前端:导航收敛 + 构建通过(2026-07-26,五入口 + ReviewView 子页签,tsc/vite/oxlint 通过)
+- [x] Phase 1 文档:README / desktop README 更新(2026-07-26,隐私表述修正 + API 分层列表 + desktop README 重写)
+- [x] Phase 1 验证:pytest + npm run build + 冒烟,提交 git(2026-07-26。冒烟为程序化验证:默认模式 health/search/backup 正常且 /api/todos 404,AIMEM_ADVANCED=1 时 todos/semantic/prompts 恢复 200;GUI 视角默认视图 'search' 由代码初始状态保证)
+- 2026-07-26 清单外歧义记录:① `enable_advanced` 按 pydantic 默认会映射到 AIMEM_ENABLE_ADVANCED,为符合文档用 validation_alias 固定为 AIMEM_ADVANCED;② 对话卡片与详情页顶部的 analysis_status 徽标属于已摘除的分析功能残留,一并移除;③ 原设置页备份面板里的「导出待办/知识 Markdown」链接指向进阶接口,迁移备份面板时未保留;④ `desktop/index.html` 的 `<title>` 同步改为「AI 对话记忆」。

@@ -1,40 +1,43 @@
 # AI Conversation Memory
 
-本地优先的 AI 对话记忆与复盘软件。当前 MVP 聚焦导入、浏览和关键字检索，不做平台账号登录、Cookie 保存或网页逆向。
+本地优先的 AI 对话记忆软件：把散落在各平台的 AI 对话**聚合**进来、**备份**在本地、需要时快速**检索**出来。不做平台账号登录、Cookie 保存或网页逆向。
 
-## 当前能力
+## 当前能力（四入口 + 设置）
 
-已支持：
+界面收敛为五个入口：
 
-- 中文桌面界面，左侧按供应商选择导入来源。
-- ChatGPT 官方导出 ZIP 或 `conversations.json` 导入。
+- **搜索**（默认首屏）：关键词全文检索（FTS5），支持平台 / 标签 / 项目过滤。
+- **对话库**：统一对话列表，支持搜索、过滤、排序、分页；详情页可查看消息流、手动修正标题 / 标签 / 摘要、设置项目归属、导出 Markdown。
+- **回顾**：概览（平台分布、活跃趋势）/ 时间线 / 报告（纯 SQL 统计生成的日报 / 周报 / 月报）三个子页签。
+- **导入与备份**：各平台导入入口 + 数据库备份导出 / 恢复。
+- **设置**：应用偏好、数据质量修复、标签 / 项目规则、调试信息。
+
+支持的导入来源：
+
+- ChatGPT 官方导出 ZIP 或 `conversations.json`。
 - Gemini / Google Takeout ZIP、JSON、HTML、TXT、Markdown 宽容导入。
 - DeepSeek 手动保存的 ZIP、JSON、HTML、TXT、Markdown 宽容导入。
-- Codex 本地 JSONL 会话目录扫描，默认扫描 `%USERPROFILE%\.codex\sessions`。
-- Claude Code 本地 JSONL 会话目录扫描，默认扫描 `%USERPROFILE%\.claude\projects`。
-- SQLite 本地存储，默认路径 `data/conversations.sqlite3`。
-- 对话列表、完整对话详情和消息关键字搜索。
+- Codex 本地 JSONL 会话目录扫描，默认 `%USERPROFILE%\.codex\sessions`。
+- Claude Code 本地 JSONL 会话目录扫描，默认 `%USERPROFILE%\.claude\projects`。
 
-暂不支持：
+存储：SQLite 单文件，默认路径 `data/conversations.sqlite3`。
 
-- 自动登录 ChatGPT、Gemini、DeepSeek。
-- 保存第三方平台账号、密码或 Cookie。
-- Claude 官方云端导出导入。
-- Qdrant / embedding 语义检索。
-- LLM 摘要、周报、月报、年报。
+## 进阶模式（默认关闭）
+
+分析队列、待办、知识沉淀、prompt 版本、语义检索等进阶后端接口默认不挂载。设置环境变量 `AIMEM_ADVANCED=1` 后重启后端即可恢复这些 API（无对应 UI）。
 
 ## 快捷导入流程
 
 网页产品：
 
-1. 在左侧选择 ChatGPT、Gemini 或 DeepSeek。
+1. 在「导入与备份」页选择 ChatGPT、Gemini 或 DeepSeek。
 2. 点击“打开导出页面”进入对应产品或 Takeout 页面。
 3. 用户自行登录并导出数据。
-4. 邮箱或页面下载到文件后，拖入导入区域或选择文件。
+4. 下载到文件后，拖入导入区域或选择文件。
 
 本地 Agent：
 
-1. 在左侧选择 Codex 或 Claude Code。
+1. 选择 Codex 或 Claude Code。
 2. 点击扫描默认目录。
 3. 系统将 JSONL 会话解析为可读对话并写入 SQLite。
 
@@ -42,11 +45,11 @@
 
 - ChatGPT 导出入口通常在 ChatGPT 设置的 Data controls 中。
 - Gemini 使用 Google Takeout。
-- DeepSeek 当前没有在项目中依赖稳定的官方批量导出 API；本 MVP 只导入用户手动获得的文件。
+- DeepSeek 当前没有稳定的官方批量导出 API；只导入用户手动获得的文件。
 
 ## 隐私
 
-所有导入文件都在本机解析，内容默认只写入本地 SQLite。当前 MVP 不会把对话内容上传到外部模型 API。
+所有导入文件都在本机解析，内容默认只写入本地 SQLite，**默认不会把对话内容上传到任何外部模型 API**。仅当用户主动配置了远程模型（LLM / Embedding 设置）并启用进阶分析（`AIMEM_ADVANCED=1`）时，才会按该配置把对话内容发送给所配置的服务。
 
 不要提交 `.env`、SQLite 文件或真实 API key。它们已经在 `.gitignore` 中。
 
@@ -76,18 +79,29 @@ npm run dev:desktop
 
 The desktop app expects the backend at `http://127.0.0.1:8000/api`. Override with `VITE_API_BASE` if needed.
 
+一键启动（自动选端口、起后端和前端）：`.\start-ai-memory.bat`。
+
 ## API
 
-- `GET /api/health`
-- `POST /api/imports/chatgpt`
-- `POST /api/imports/gemini`
-- `POST /api/imports/deepseek`
-- `POST /api/imports/codex/scan`
-- `POST /api/imports/claude-code/scan`
-- `GET /api/imports/{task_id}`
-- `GET /api/conversations`
-- `GET /api/conversations/{conversation_id}`
-- `GET /api/search?q=...`
+主 API（默认可用）：
+
+- `GET /api/health`、`GET /api/debug/logs`
+- `POST /api/imports/chatgpt` / `gemini` / `deepseek`、`POST /api/imports/codex/scan`、`POST /api/imports/claude-code/scan`、`GET /api/imports/{task_id}`
+- `GET /api/conversations`、`GET /api/conversations/page`、`GET /api/conversations/{id}`、`PATCH /api/conversations/{id}`、`PATCH /api/conversations/{id}/project`、`DELETE /api/conversations/{id}`、`DELETE /api/conversations?source=...`、`POST /api/conversations/delete`
+- `GET /api/search`、`GET /api/search/enhanced`
+- `GET /api/dashboard`、`GET /api/timeline`、`GET /api/reports`、`POST /api/reports/generate`、`GET /api/reports/{id}/markdown`
+- `GET /api/tags`、`GET /api/projects`、`POST /api/projects`、`GET /api/projects/{name}`
+- `GET /api/data-quality/mojibake`、`POST /api/data-quality/mojibake/repair`
+- `GET/PUT /api/settings/*`（app、preferences、tag-rules、project-rules、llm、embedding 等）
+- `GET /api/backup/info`、`GET /api/backup/export`、`POST /api/backup/restore`
+- `GET /api/exports/conversations/{id}/markdown`、`GET /api/exports/projects/{name}/markdown`
+
+进阶 API（需 `AIMEM_ADVANCED=1`）：
+
+- `POST /api/analysis/enqueue`、`GET /api/analysis/jobs`、`GET /api/analysis-queue`、analysis jobs / queue / worker 全套控制接口、`GET/PATCH /api/analysis/{conversation_id}`
+- `GET /api/todos`、`PATCH /api/todos/{id}`、`GET /api/knowledge`、`GET /api/prompts`
+- `GET /api/semantic/index`、`POST /api/semantic/index/rebuild`、`GET /api/semantic/search`、`GET /api/semantic/similar/{id}`
+- `GET /api/exports/todos/markdown`、`GET /api/exports/knowledge/markdown`
 
 ## Tests
 
@@ -98,3 +112,7 @@ npm run build
 ```
 
 测试使用合成样例，不需要真实用户数据。
+
+## 方向文档
+
+产品方向与路线图见 `docs/PLAN.md`（当前唯一权威文档）。
