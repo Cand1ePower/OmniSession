@@ -79,6 +79,14 @@
    - 导入器:`_extract_message_values` 加 `chat_messages` key(Claude 的 uuid/name/sender/text 本来就被宽容解析覆盖);跳过 Claude 的 users.json/projects.json 元数据文件;空 JSON 不再兜底成"文档对话"。
    - 应用:导入页新增 Claude 上传卡片 + 扩展面板「导出 Claude」按钮 + 完成提示(留意邮箱)。
 
+## v0.5.0(2026-07-26,第四轮反馈)
+
+1. **Takeout 勾成 Ads 而不是 Gemini Apps**:`rowText` 从勾选框向上爬容器取文本时,"Ads" 只有 3 个字符被 `>3` 的判断跳过,继续爬到整个列表层——列表文本里含 "Gemini Apps",于是第一行 Ads 被误判为 Gemini 行。修复:爬层时**遇到第二个勾选框立即停**(说明已越过行级),文本长度阈值放宽到 ≥2;目标行查找改为 **aria-label 优先**;弹窗内复核改按元素身份而非文本二次匹配,并在重渲染后重新定位做最终确认。
+2. **自动点「下一步」**(需求):弹窗确定后自动滚到底、点「下一步/Next step」,HUD 提示确认默认选项后点「创建导出」。
+3. 这轮同时落地的应用侧改进(非扩展):
+   - **过程记录折叠**:详情页消息流把非对话角色(tool/system/event:*/reasoning 等)按连续段折叠为"N 条过程记录"占位,点击展开,顶部有全局开关;对话主线(用户/AI)优先展示。
+   - **Codex / Claude Code 真实标题**:Codex 从 `~/.codex/session_index.jsonl`(thread_name)、Claude Code 从 `~/.claude/sessions/*.json`(name)读取会话真实标题,取代"第一句话当标题";标题纳入会话 content_hash,重启后的全量重扫会自动把存量会话标题替换掉。索引文件本身不在扫描指纹内,标题更新依赖下次内容变化或重启触发的重扫。
+
 ## 已知风险
 
 - DOM 自动点击天然脆弱:平台改版后需要更新文案候选/选择器。设计上失败必显式回报,绝不静默。

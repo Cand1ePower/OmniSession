@@ -28,11 +28,12 @@ def parse_agent_logs(root: Path, *, source_kind: str) -> ImportParseResult:
     if not files:
         raise AgentLogImportError(f"没有找到 JSONL 会话文件: {root}")
 
+    session_titles = _load_session_titles(root, source_kind=source_kind)
     conversations: list[ImportedConversation] = []
     errors: list[str] = []
     for file_path in files:
         try:
-            conversation = _parse_jsonl_session(file_path, source_kind=source_kind)
+            conversation = _parse_jsonl_session(file_path, source_kind=source_kind, session_titles=session_titles)
             if conversation.messages:
                 conversations.append(conversation)
         except Exception as exc:  # noqa: BLE001 - one corrupt session should not fail the scan
@@ -52,7 +53,58 @@ def parse_agent_logs(root: Path, *, source_kind: str) -> ImportParseResult:
     )
 
 
-def _parse_jsonl_session(path: Path, *, source_kind: str) -> ImportedConversation:
+def _load_session_titles(root: Path, *, source_kind: str) -> dict[str, str]:
+    """会话真实标题:Codex 在 ~/.codex/session_index.jsonl(thread_name),
+    Claude Code 在 ~/.claude/sessions/*.json(name)。找不到就回退首句标题。"""
+    titles: dict[str, str] = {}
+    bases = {root.parent, root.parent.parent}
+    if source_kind == "codex":
+        bases.add(Path.home() / ".codex")
+        for base in bases:
+            index = base / "session_index.jsonl"
+            if not index.is_file():
+                continue
+            try:
+                lines = index.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                session_id = safe_text(record.get("id"))
+                name = safe_text(record.get("thread_name"))
+                if session_id and name:
+                    titles[session_id] = name
+    elif source_kind == "claude_code":
+        bases.add(Path.home() / ".claude")
+        for base in bases:
+            sessions_dir = base / "sessions"
+            if not sessions_dir.is_dir():
+                continue
+            for file in sessions_dir.glob("*.json"):
+                try:
+                    record = json.loads(file.read_text(encoding="utf-8", errors="replace"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                session_id = safe_text(record.get("sessionId"))
+                name = safe_text(record.get("name"))
+                if session_id and name:
+                    titles[session_id] = name
+    return titles
+
+
+def _parse_jsonl_session(
+    path: Path,
+    *,
+    source_kind: str,
+    session_titles: dict[str, str] | None = None,
+) -> ImportedConversation:
     messages = []
     metadata: dict[str, Any] = {"file": str(path)}
     session_id = path.stem
@@ -80,7 +132,10 @@ def _parse_jsonl_session(path: Path, *, source_kind: str) -> ImportedConversatio
             updated_at = timestamp_to_iso(raw.get("timestamp")) or updated_at
         metadata.setdefault("line_count", line_number)
 
-    title = _agent_title_from_messages(messages, fallback=f"{source_kind} {session_id}")
+    # 优先用会话索引里的真实标题(Codex thread_name / Claude Code session name),
+    # 没有再回退到首句消息。
+    real_title = (session_titles or {}).get(session_id, "")
+    title = real_title or _agent_title_from_messages(messages, fallback=f"{source_kind} {session_id}")
     return ImportedConversation(
         source_kind=source_kind,
         source_conversation_id=session_id,
@@ -94,6 +149,7 @@ def _parse_jsonl_session(path: Path, *, source_kind: str) -> ImportedConversatio
                 "source_kind": source_kind,
                 "file": str(path),
                 "mtime": path.stat().st_mtime_ns,
+                "title": title,  # 标题变化(如索引里补了真实标题)也要触发重扫替换
                 "messages": [(message.role, message.content, message.created_at) for message in messages],
             }
         ),

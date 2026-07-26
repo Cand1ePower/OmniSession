@@ -35,10 +35,13 @@
   }
 
   function rowText(checkbox) {
+    // 只在"本行"范围内取文本:一旦容器里出现第二个勾选框,说明已经爬到列表层,必须停。
+    // (之前爬过头导致 Ads 行匹配到了整个列表里的 "Gemini Apps" 文本,勾错行。)
     let container = checkbox.parentElement
     for (let hop = 0; hop < 8 && container; hop += 1) {
+      if (checkboxes(container).length > 1) break
       const text = (container.textContent || '').trim()
-      if (text.length > 3) return text
+      if (text.length >= 2) return text
       container = container.parentElement
     }
     return ''
@@ -53,6 +56,14 @@
     const aria = `${checkbox.getAttribute('aria-label') || ''}`
     if (patterns.some((p) => p.test(aria))) return true
     return patterns.some((p) => p.test(rowText(checkbox).slice(0, 140)))
+  }
+
+  // 找目标行:aria-label 命中的优先(最可靠),再退回行文本匹配。
+  function findRowCheckbox(patterns, root = document) {
+    const all = checkboxes(root)
+    const byAria = all.find((c) => patterns.some((p) => p.test(c.getAttribute('aria-label') || '')))
+    if (byAria) return byAria
+    return all.find((c) => patterns.some((p) => p.test(rowText(c).slice(0, 140)))) || null
   }
 
   const MY_ACTIVITY_PATTERNS = [/my activity/i, /我的活动/]
@@ -105,7 +116,10 @@
       // 2. 勾选「我的活动 / My Activity」(注意:顶层「Gemini」只含 Gems 配置,不是对话)。
       AIMemHud.step('activity', '正在勾选「我的活动 / My Activity」…', 'doing')
       const activityBox = await waitFor(
-        () => checkboxes().find((c) => matchRow(c, MY_ACTIVITY_PATTERNS) && !matchRow(c, GEMINI_PATTERNS)) || null,
+        () => {
+          const found = findRowCheckbox(MY_ACTIVITY_PATTERNS)
+          return found && !matchRow(found, GEMINI_PATTERNS) ? found : null
+        },
         6000,
         400,
       )
@@ -154,26 +168,44 @@
           }
         }
       }
-      const geminiBox = await waitFor(() => checkboxes(dialog).find((c) => matchRow(c, GEMINI_PATTERNS)) || null, 6000, 400)
+      const geminiBox = await waitFor(() => findRowCheckbox(GEMINI_PATTERNS, dialog), 6000, 400)
       if (!geminiBox) {
         throw new Error('弹窗里没找到「Gemini Apps」——若确实没有,说明账号未开启 Gemini Apps Activity,对话未被保存')
       }
       await ensureChecked(geminiBox, true)
       if (!isChecked(geminiBox)) throw new Error('点击了 Gemini Apps 勾选框但状态没变成已选中')
-      // 复核:弹窗内除 Gemini Apps 外全部取消。
-      for (const stray of checkboxes(dialog).filter((c) => isChecked(c) && !matchRow(c, GEMINI_PATTERNS))) {
+      // 复核:弹窗内除 Gemini Apps 这一个框外全部取消(按元素身份对比,不再按文本二次匹配)。
+      for (const stray of checkboxes(dialog).filter((c) => c !== geminiBox && isChecked(c))) {
         realClick(stray)
         await sleep(40)
+      }
+      // 弹窗可能重渲染导致元素引用失效:重新定位后做最终确认。
+      const finalGemini = findRowCheckbox(GEMINI_PATTERNS, dialog)
+      if (finalGemini && !isChecked(finalGemini)) {
+        realClick(finalGemini)
+        await sleep(300)
       }
       AIMemHud.step('gemini', '已只勾选 Gemini Apps', 'done')
 
       const okButton = findClickable(['确定', 'OK', '完成', 'Done'], { root: dialog })
       if (okButton) {
         realClick(okButton)
-        await sleep(600)
+        await sleep(800)
       }
 
-      AIMemHud.finishOk('完成!已选中 我的活动 → 仅 Gemini Apps。请滚动到底部点「下一步」创建导出;打包完成邮件下载后应用会自动导入。', 0)
+      // 自动滚到底并点「下一步」,直接进入导出设置。
+      AIMemHud.step('next', '正在跳到「下一步」…', 'doing')
+      window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' })
+      await sleep(900)
+      const nextButton = await waitFor(() => findClickable(['下一步', 'Next step', 'Next']), 6000, 400)
+      if (nextButton) {
+        realClick(nextButton)
+        AIMemHud.step('next', '已点击「下一步」', 'done')
+        AIMemHud.finishOk('已进入导出设置。确认默认选项(通过电子邮件发送下载链接、.zip)后点「创建导出」;打包完成邮件下载后应用会自动导入。', 0)
+      } else {
+        AIMemHud.step('next', '没找到「下一步」按钮,请手动点击', 'info')
+        AIMemHud.finishOk('已选中 我的活动 → 仅 Gemini Apps。请滚动到底部点「下一步」,再点「创建导出」;下载后应用会自动导入。', 0)
+      }
       await backend(`/extension/export-tasks/${task.id}/status`, 'POST', {
         status: 'done',
         error_message: '已自动选中 我的活动→仅 Gemini Apps;等用户点「下一步」,打包完成邮件下载后自动导入。',

@@ -2467,12 +2467,21 @@ function DetailView({
   const [summaryInput, setSummaryInput] = useState('')
   const [tagsInput, setTagsInput] = useState('')
   const [projectInput, setProjectInput] = useState('')
+  const [showProcess, setShowProcess] = useState(false)
+  const [expandedGroups, setExpandedGroups] = useState<Set<number>>(new Set())
+  const messageSegments = useMemo(() => segmentMessages(detail?.messages ?? []), [detail?.messages])
+  const processCount = useMemo(
+    () => messageSegments.filter((segment) => segment.kind === 'process').reduce((total, segment) => total + segment.messages.length, 0),
+    [messageSegments],
+  )
 
   useEffect(() => {
     setTitleInput(detail?.title ?? '')
     setSummaryInput(detail?.summary ?? '')
     setTagsInput((detail?.tags ?? []).join('，'))
     setProjectInput(detail?.project ?? '')
+    setShowProcess(false)
+    setExpandedGroups(new Set())
   }, [detail?.id, detail?.title, detail?.summary, detail?.project, detail?.tags])
 
   if (!detail && !loading) {
@@ -2569,18 +2578,88 @@ function DetailView({
             <p>{detail.summary}</p>
           </article>
         )}
-        {detail.messages.map((message) => (
-          <article className={`message ${message.role}`} key={message.id}>
-            <header>
-              <strong>{roleName(message.role)}</strong>
-              <span>{formatDate(message.created_at)}</span>
-            </header>
-            <p>{highlight(message.content, query)}</p>
-          </article>
-        ))}
+        {processCount > 0 && (
+          <div className="process-toolbar">
+            <span>包含 {processCount} 条过程记录（工具调用 / 系统事件），默认折叠，优先展示对话。</span>
+            <button className="secondary compact-button" type="button" onClick={() => setShowProcess((current) => !current)}>
+              {showProcess ? '折叠过程记录' : '展开全部过程记录'}
+            </button>
+          </div>
+        )}
+        {messageSegments.map((segment, index) =>
+          segment.kind === 'dialogue' ? (
+            segment.messages.map((message) => (
+              <article className={`message ${message.role}`} key={message.id}>
+                <header>
+                  <strong>{roleName(message.role)}</strong>
+                  <span>{formatDate(message.created_at)}</span>
+                </header>
+                <p>{highlight(message.content, query)}</p>
+              </article>
+            ))
+          ) : showProcess || expandedGroups.has(index) ? (
+            <div className="process-group open" key={`group-${index}`}>
+              {!showProcess && (
+                <button
+                  className="process-summary"
+                  type="button"
+                  onClick={() => setExpandedGroups((current) => {
+                    const next = new Set(current)
+                    next.delete(index)
+                    return next
+                  })}
+                >
+                  ▾ 收起 {segment.messages.length} 条过程记录
+                </button>
+              )}
+              {segment.messages.map((message) => (
+                <article className={`message process ${message.role}`} key={message.id}>
+                  <header>
+                    <strong>{roleName(message.role)}</strong>
+                    <span>{formatDate(message.created_at)}</span>
+                  </header>
+                  <p>{highlight(message.content, query)}</p>
+                </article>
+              ))}
+            </div>
+          ) : (
+            <button
+              className="process-summary collapsed"
+              type="button"
+              key={`group-${index}`}
+              onClick={() => setExpandedGroups((current) => new Set(current).add(index))}
+            >
+              ▸ {segment.messages.length} 条过程记录（{segment.roles.join('、')}）— 点击展开
+            </button>
+          ),
+        )}
       </div>
     </>
   )
+}
+
+// 对话主线角色:其余(tool/system/event:*/reasoning 等)视为"过程记录",默认折叠。
+const DIALOGUE_ROLES = new Set(['user', 'human', 'assistant', 'ai', 'model', 'bot', 'gemini', 'deepseek', 'claude', 'document', 'summary'])
+
+function isDialogueRole(role: string) {
+  return DIALOGUE_ROLES.has(role.toLowerCase())
+}
+
+type MessageSegment = { kind: 'dialogue' | 'process'; messages: MessageItem[]; roles: string[] }
+
+function segmentMessages(messages: MessageItem[]): MessageSegment[] {
+  const segments: MessageSegment[] = []
+  for (const message of messages) {
+    const kind = isDialogueRole(message.role) ? 'dialogue' : 'process'
+    const last = segments[segments.length - 1]
+    if (last && last.kind === kind) {
+      last.messages.push(message)
+      if (kind === 'process' && !last.roles.includes(roleName(message.role))) last.roles.push(roleName(message.role))
+    } else {
+      segments.push({ kind, messages: [message], roles: kind === 'process' ? [roleName(message.role)] : [] })
+    }
+  }
+  return segments
 }
 
 function Panel({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {

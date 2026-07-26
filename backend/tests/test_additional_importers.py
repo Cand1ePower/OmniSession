@@ -228,6 +228,60 @@ def test_parse_deepseek_official_mapping_export(tmp_path: Path) -> None:
     assert [message.content for message in result.conversations[0].messages] == ["用户第一问", "简短推理", "助手第一答"]
 
 
+def test_agent_sessions_use_real_titles_from_index(tmp_path: Path) -> None:
+    # Codex:~/.codex/session_index.jsonl 的 thread_name 是会话列表里的真实标题。
+    codex_home = tmp_path / "codex-home"
+    sessions_root = codex_home / "sessions"
+    sessions_root.mkdir(parents=True)
+    (codex_home / "session_index.jsonl").write_text(
+        json.dumps({"id": "codex-title-1", "thread_name": "全面了解项目", "updated_at": "2026-07-26T00:00:00Z"}, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    (sessions_root / "s.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps({"timestamp": "2026-07-26T01:00:00Z", "type": "session_meta", "payload": {"id": "codex-title-1", "cwd": "Y:\\LLM"}}),
+                json.dumps(
+                    {
+                        "timestamp": "2026-07-26T01:01:00Z",
+                        "type": "response_item",
+                        "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "第一句话不是标题"}]},
+                    },
+                    ensure_ascii=False,
+                ),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    result = parse_agent_logs(sessions_root, source_kind="codex")
+    assert result.conversations[0].title == "全面了解项目"
+
+    # Claude Code:~/.claude/sessions/*.json 的 name 是会话名。
+    claude_home = tmp_path / "claude-home"
+    projects_root = claude_home / "projects" / "Y--proj"
+    projects_root.mkdir(parents=True)
+    (claude_home / "sessions").mkdir()
+    (claude_home / "sessions" / "12345.json").write_text(
+        json.dumps({"sessionId": "cc-title-1", "cwd": "Y:\\LLM", "name": "all-ai-in-ad"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    (projects_root / "cc-title-1.jsonl").write_text(
+        json.dumps(
+            {
+                "type": "user",
+                "sessionId": "cc-title-1",
+                "timestamp": "2026-07-26T01:00:00Z",
+                "message": {"role": "user", "content": "随便说点什么"},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    # 扫描根是 projects 目录:sessions 索引在 projects 的上一级(claude-home)。
+    result = parse_agent_logs(claude_home / "projects", source_kind="claude_code")
+    assert result.conversations[0].title == "all-ai-in-ad"
+
+
 def test_parse_codex_jsonl_session(tmp_path: Path) -> None:
     session = tmp_path / "codex.jsonl"
     session.write_text(
