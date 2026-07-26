@@ -107,6 +107,9 @@ type ExtensionSyncRequest = {
 type ExtensionStatus = {
   paired: boolean
   token?: string | null
+  online: boolean
+  last_seen_at?: string | null
+  extension_version?: string | null
   cursors: Record<string, string>
   requests: ExtensionSyncRequest[]
 }
@@ -573,6 +576,10 @@ function App() {
     }
   }
 
+  function openInstallGuide() {
+    window.open(`${API_BASE}/extension/install-guide`, '_blank')
+  }
+
   async function requestExtensionSync(platform: string, url: string) {
     setRequestingSync(platform)
     setError(null)
@@ -584,9 +591,17 @@ function App() {
       })
       const data = await response.json().catch(() => null)
       if (!response.ok) throw new Error(data?.detail ?? `同步任务登记失败：${response.status}`)
-      await loadExtensionStatus()
-      window.open(url, '_blank')
-      showNotice('同步任务已登记，已打开平台页面；装好扩展并配对后会自动开始增量拉取。')
+      // 自动检查:取最新扩展状态,没在线(未安装或浏览器没开)→ 打开安装引导页而不是平台页。
+      const statusResponse = await fetch(`${API_BASE}/extension/status`)
+      const status = statusResponse.ok ? ((await statusResponse.json()) as ExtensionStatus) : null
+      if (status) setExtensionStatus(status)
+      if (!status?.online) {
+        openInstallGuide()
+        showNotice('同步任务已登记，但还没检测到浏览器扩展——已打开安装引导页，装好并配对后任务会自动开始。')
+      } else {
+        window.open(url, '_blank')
+        showNotice('同步任务已登记，已打开平台页面，扩展会自动开始增量拉取。')
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '同步任务登记失败')
     } finally {
@@ -1124,6 +1139,7 @@ function App() {
             requestingSync={requestingSync}
             onGenerateToken={() => void generateExtensionToken()}
             onRequestSync={(platform, url) => void requestExtensionSync(platform, url)}
+            onOpenInstallGuide={openInstallGuide}
             appSettings={appSettings}
             backupInfo={backupInfo}
             restoringBackup={restoringBackup}
@@ -2155,6 +2171,7 @@ function ImportView({
   requestingSync,
   onGenerateToken,
   onRequestSync,
+  onOpenInstallGuide,
   appSettings,
   backupInfo,
   restoringBackup,
@@ -2174,6 +2191,7 @@ function ImportView({
   requestingSync: string | null
   onGenerateToken: () => void
   onRequestSync: (platform: string, url: string) => void
+  onOpenInstallGuide: () => void
   appSettings: AppSettings | null
   backupInfo: BackupInfo | null
   restoringBackup: boolean
@@ -2259,9 +2277,24 @@ function ImportView({
         {extensionStatus?.paired ? (
           <>
             <div className="settings-readout">
+              <span>
+                扩展状态：
+                {extensionStatus.online ? (
+                  <em className="ext-online">已连接{extensionStatus.extension_version ? ` v${extensionStatus.extension_version}` : ''}</em>
+                ) : (
+                  <em className="ext-offline">未检测到（未安装或浏览器未打开）</em>
+                )}
+              </span>
+              {extensionStatus.last_seen_at && <span>最近心跳：{formatDate(extensionStatus.last_seen_at)}</span>}
               <span>配对码：<code className="token-code">{extensionStatus.token}</code></span>
               <span>ChatGPT 游标：{formatCursor(extensionStatus.cursors.chatgpt)}</span>
             </div>
+            {!extensionStatus.online && (
+              <p className="muted">
+                还没检测到扩展心跳。<button className="linklike" type="button" onClick={onOpenInstallGuide}>打开安装引导页</button>
+                ——装好后扩展会自动找到本应用（自动探测端口），无需手填地址。
+              </p>
+            )}
             <div className="panel-actions">
               <button
                 className="primary compact-button"
@@ -2301,7 +2334,7 @@ function ImportView({
           </>
         ) : (
           <p className="muted">
-            装好浏览器扩展（仓库 extension/ 目录，chrome://extensions 开发者模式加载）后，点右上「生成配对码」并粘贴到扩展弹窗完成配对；之后同步 ChatGPT 只需点一下，无需再手动导出。
+            点右上「生成配对码」，然后<button className="linklike" type="button" onClick={onOpenInstallGuide}>打开安装引导页</button>装扩展（约 1 分钟）；之后同步 ChatGPT 只需点一下，无需再手动导出。扩展会自动探测本应用端口。
           </p>
         )}
       </Panel>

@@ -74,8 +74,15 @@ class ExtensionSyncRequestItem(BaseModel):
 class ExtensionStatus(BaseModel):
     paired: bool
     token: str | None = None
+    online: bool = False
+    last_seen_at: str | None = None
+    extension_version: str | None = None
     cursors: dict[str, str] = Field(default_factory=dict)
     requests: list[ExtensionSyncRequestItem] = Field(default_factory=list)
+
+
+class ExtensionHeartbeatRequest(BaseModel):
+    version: str = ""
 
 
 class ExtensionTokenResponse(BaseModel):

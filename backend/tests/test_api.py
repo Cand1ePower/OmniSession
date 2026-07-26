@@ -1063,6 +1063,42 @@ def test_extension_pull_flow(tmp_path: Path) -> None:
     assert sync_rows["chatgpt"]["days_since_sync"] == 0
 
 
+def test_extension_heartbeat_and_install_guide(tmp_path: Path) -> None:
+    settings.database_path = tmp_path / "ext-detect.sqlite3"
+    with get_connection(settings.database_path) as connection:
+        init_db(connection)
+
+    client = TestClient(app)
+
+    # 从未有心跳:online=False,last_seen 为空。
+    status = client.get("/api/extension/status").json()
+    assert status["online"] is False
+    assert status["last_seen_at"] is None
+
+    # 心跳免 token(只记录"装了"),记录版本;online 翻转为 True。
+    beat = client.post("/api/extension/heartbeat", json={"version": "0.1.0"})
+    assert beat.status_code == 200
+    assert beat.json()["paired"] is False
+    status = client.get("/api/extension/status").json()
+    assert status["online"] is True
+    assert status["extension_version"] == "0.1.0"
+    assert status["last_seen_at"] is not None
+
+    # 配对后心跳响应能告知 paired。
+    client.post("/api/extension/token")
+    assert client.post("/api/extension/heartbeat", json={"version": "0.1.0"}).json()["paired"] is True
+
+    # 安装引导页:HTML、含 chrome://extensions 与扩展目录说明,配对码已生成时直接展示。
+    guide = client.get("/api/extension/install-guide")
+    assert guide.status_code == 200
+    assert guide.headers["content-type"].startswith("text/html")
+    page = guide.text
+    assert "chrome://extensions" in page
+    assert "extension" in page
+    token = client.get("/api/extension/status").json()["token"]
+    assert token in page
+
+
 def test_agent_rescan_replaces_existing_conversation(tmp_path: Path) -> None:
     settings.database_path = tmp_path / "replace.sqlite3"
     with get_connection(settings.database_path) as connection:

@@ -16,6 +16,7 @@ document.getElementById('save').addEventListener('click', async () => {
   const apiBase = apiBaseInput.value.trim().replace(/\/$/, '')
   const token = tokenInput.value.trim()
   await chrome.storage.local.set({ apiBase, token })
+  void chrome.runtime.sendMessage({ type: 'heartbeat' })
   setStatus('测试连接中…')
   const response = await chrome.runtime.sendMessage({ type: 'backend', path: '/extension/tasks?platform=chatgpt' })
   if (response.ok) {

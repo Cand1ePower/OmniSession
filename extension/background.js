@@ -10,6 +10,56 @@ async function getConfig() {
   }
 }
 
+// 后端端口自动发现:start-ai-memory.bat 用动态端口(8077 起),
+// 逐个探测常见候选,找到健康的后端就记住,免得用户手填地址。
+const CANDIDATE_PORTS = [8000, 8077, 8078, 8079, 8080, 8081, 8082, 8083, 8084, 8085]
+
+async function probeBackend(apiBase) {
+  try {
+    const response = await fetch(`${apiBase}/health`, { signal: AbortSignal.timeout(1500) })
+    return response.ok
+  } catch {
+    return false
+  }
+}
+
+async function discoverBackend() {
+  const config = await getConfig()
+  if (await probeBackend(config.apiBase)) return config.apiBase
+  for (const port of CANDIDATE_PORTS) {
+    const candidate = `http://127.0.0.1:${port}/api`
+    if (candidate === config.apiBase) continue
+    if (await probeBackend(candidate)) {
+      await chrome.storage.local.set({ apiBase: candidate })
+      return candidate
+    }
+  }
+  return null
+}
+
+// 心跳:让应用知道扩展"已安装且活着"(免 token,只上报版本号)。
+async function sendHeartbeat() {
+  const apiBase = await discoverBackend()
+  if (!apiBase) return
+  try {
+    await fetch(`${apiBase}/extension/heartbeat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version: chrome.runtime.getManifest().version }),
+    })
+  } catch {
+    // 后端不在线:下个周期再试
+  }
+}
+
+chrome.alarms.create('heartbeat', { periodInMinutes: 5 })
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === 'heartbeat') void sendHeartbeat()
+})
+chrome.runtime.onStartup?.addListener(() => void sendHeartbeat())
+chrome.runtime.onInstalled?.addListener(() => void sendHeartbeat())
+void sendHeartbeat() // service worker 每次被唤醒都补一次
+
 async function backendFetch(path, options = {}) {
   const config = await getConfig()
   const headers = { 'Content-Type': 'application/json' }
@@ -38,6 +88,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
   if (message && message.type === 'get-config') {
     getConfig().then(sendResponse)
+    return true
+  }
+  if (message && message.type === 'heartbeat') {
+    sendHeartbeat().then(() => sendResponse({ ok: true }))
     return true
   }
   return false

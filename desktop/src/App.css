@@ -1643,6 +1643,26 @@ mark {
   background: var(--warn-2);
 }
 
+.ext-online {
+  color: var(--ok);
+  font-style: normal;
+}
+
+.ext-offline {
+  color: var(--warn);
+  font-style: normal;
+}
+
+.linklike {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-strong);
+  text-decoration: underline;
+  cursor: pointer;
+  font-size: inherit;
+}
+
 .token-code {
   padding: 2px 6px;
   border: 1px solid var(--line);
