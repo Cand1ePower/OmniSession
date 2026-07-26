@@ -573,10 +573,10 @@ function App() {
       if (status) setExtensionStatus(status)
       if (!status?.online) {
         openInstallGuide()
-        showNotice('导出任务已登记，但还没检测到浏览器扩展——已打开安装引导页（免配对），装好后打开平台页面任务会自动执行。')
+        showNotice('导入任务已登记，但还没检测到浏览器扩展——已打开安装引导页（免配对），装好后打开平台页面任务会自动执行。')
       } else {
         window.open(url, '_blank')
-        showNotice('导出任务已登记，已打开平台页面，扩展会自动完成导出点击。')
+        showNotice('导入任务已登记，已打开平台页面，扩展会自动完成取数操作。')
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '同步任务登记失败')
@@ -766,7 +766,7 @@ function App() {
     return () => window.clearTimeout(timer)
   }, [platformFilter, projectFilter])
 
-  // 扩展导出任务进行中时轮询状态;任务完成/失败时弹出对应提示(如"留意邮箱")。
+  // 扩展导入任务进行中时轮询状态;任务完成/失败时弹出对应提示(如"留意邮箱")。
   useEffect(() => {
     const active = extensionStatus?.requests.some((item) => item.status === 'pending' || item.status === 'running')
     if (!active) return
@@ -790,11 +790,11 @@ function App() {
       seen.set(request.id, request.status)
       if (request.status === 'done') {
         if (request.platform === 'chatgpt') {
-          showNotice('ChatGPT 导出已触发 📧 请留意邮箱：收到 OpenAI 邮件后点击其中的下载链接，文件下载完成会被自动导入。')
+          showNotice('ChatGPT 导入已启动 📧 请留意邮箱：收到 OpenAI 邮件后点击其中的下载链接，下载完成即自动入库。')
         } else if (request.platform === 'deepseek') {
-          showNotice('DeepSeek 导出已触发，文件下载完成后会自动导入，无需其他操作。')
+          showNotice('DeepSeek 导入已启动，文件下载完成后自动入库，无需其他操作。')
         } else if (request.platform === 'claude') {
-          showNotice('Claude 导出已触发 📧 请留意邮箱：收到 Claude 邮件后点击其中的下载链接，文件下载完成会被自动导入。')
+          showNotice('Claude 导入已启动 📧 请留意邮箱：收到 Claude 邮件后点击其中的下载链接，下载完成即自动入库。')
         } else if (request.platform === 'gemini') {
           showNotice('Takeout 已自动选中 我的活动 → 仅 Gemini Apps，请回到 Takeout 页面点「下一步」完成创建；打包完成后从邮件下载即自动导入。')
         }
@@ -2073,7 +2073,7 @@ function ImportView({
       </header>
 
       <Panel
-        title="一键导出（推荐）"
+        title="一键导入（推荐）"
         action={
           <span
             className={`ext-badge ${extensionStatus?.online ? 'on' : 'off'}`}
@@ -2084,20 +2084,20 @@ function ImportView({
         }
       >
         <p className="muted">
-          点平台按钮，浏览器扩展会自动完成官方导出；文件下载完成后自动入库。ChatGPT / Claude 需点一次平台邮件里的下载链接，DeepSeek 全自动。
+          点平台按钮，扩展会自动去对应平台取回数据（走官方导出流），下载完成后自动入库。ChatGPT / Claude 需点一次平台邮件里的下载链接，DeepSeek 全自动。
         </p>
         <div className="panel-actions">
           <button className="primary compact-button" type="button" disabled={requestingSync !== null} onClick={() => onRequestSync('chatgpt', 'https://chatgpt.com/')}>
-            {requestingSync === 'chatgpt' ? '登记中…' : '导出 ChatGPT'}
+            {requestingSync === 'chatgpt' ? '登记中…' : '导入 ChatGPT'}
           </button>
           <button className="primary compact-button" type="button" disabled={requestingSync !== null} onClick={() => onRequestSync('claude', 'https://claude.ai/settings/data-privacy-controls')}>
-            {requestingSync === 'claude' ? '登记中…' : '导出 Claude'}
+            {requestingSync === 'claude' ? '登记中…' : '导入 Claude'}
           </button>
           <button className="primary compact-button" type="button" disabled={requestingSync !== null} onClick={() => onRequestSync('deepseek', 'https://chat.deepseek.com/')}>
-            {requestingSync === 'deepseek' ? '登记中…' : '导出 DeepSeek'}
+            {requestingSync === 'deepseek' ? '登记中…' : '导入 DeepSeek'}
           </button>
           <button className="primary compact-button" type="button" disabled={requestingSync !== null} onClick={() => onRequestSync('gemini', 'https://takeout.google.com/settings/takeout')}>
-            {requestingSync === 'gemini' ? '登记中…' : '导出 Gemini'}
+            {requestingSync === 'gemini' ? '登记中…' : '导入 Gemini'}
           </button>
         </div>
         {!extensionStatus?.online && (
@@ -2625,9 +2625,9 @@ function extensionRequestStatusName(status: string) {
     case 'pending':
       return '等待扩展执行'
     case 'running':
-      return '正在自动导出'
+      return '正在自动取数'
     case 'done':
-      return '已触发导出'
+      return '已触发，等下载入库'
     case 'failed':
       return '失败'
     default:
