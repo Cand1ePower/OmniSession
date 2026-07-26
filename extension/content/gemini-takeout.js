@@ -115,14 +115,22 @@
       await ensureChecked(activityBox, true)
       AIMemHud.step('activity', '已勾选「我的活动」', 'done')
 
-      // 3. 打开该行的「包含所有活动数据」弹窗。
+      // 3. 打开该行的「已包含所有活动数据」弹窗。
+      // 注意:这个 chip 不是标准 <button>(实测行内 button 列表为空),
+      // 改为全页找准确文案(取消全选后它是页面上唯一含"活动数据"的可点短文本);
+      // 行内查找只作兜底。
       AIMemHud.step('config', '正在打开活动数据筛选弹窗…', 'doing')
-      const container = rowContainer(activityBox)
-      const configButton =
-        findClickable(['所有活动数据均包含在内', '包含所有活动数据', 'All activity data included', '活动数据'], { root: container })
-        || Array.from(container.querySelectorAll('button, [role="button"]')).filter(visible).find((b) => /数据|data/i.test(b.textContent || ''))
+      const configButton = await waitFor(() => {
+        const pageWide = findClickable(
+          ['已包含所有活动数据', '包含所有活动数据', '所有活动数据均包含在内', 'All activity data included'],
+          { allowLoose: true },
+        )
+        if (pageWide) return pageWide
+        const container = rowContainer(activityBox)
+        return findClickable(['活动数据', 'activity data'], { root: container, allowLoose: true })
+      }, 8000, 400)
       if (!configButton) {
-        throw new Error(`「我的活动」行里没找到活动数据按钮。行内按钮:${Array.from(container.querySelectorAll('button')).map((b) => (b.textContent || '').trim()).filter(Boolean).join(' | ')}`)
+        throw new Error(`没找到「已包含所有活动数据」入口。可见按钮:${visibleClickableTexts(20).join(' | ')}`)
       }
       realClick(configButton)
       const dialog = await waitFor(() => {

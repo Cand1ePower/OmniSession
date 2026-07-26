@@ -70,8 +70,9 @@ const AIMemDom = (() => {
       const loose = root.querySelectorAll('div, span, li')
       for (const node of loose) {
         const text = (node.textContent || '').trim()
-        if (!text || text.length > 16 || !visible(node)) continue
-        if (candidates.some((c) => text === c)) return node
+        if (!text || text.length > 20 || !visible(node)) continue
+        // 允许带 1-4 个装饰字符(图标字形/空白)的包含匹配
+        if (candidates.some((c) => text === c || (text.includes(c) && text.length <= c.length + 4))) return node
       }
     }
     return null
