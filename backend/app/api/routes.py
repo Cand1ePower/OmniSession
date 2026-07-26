@@ -887,7 +887,38 @@ def generate_report(payload: ReviewReportGenerateRequest) -> ReviewReportItem:
             period_start=payload.period_start,
             period_end=payload.period_end,
         )
+    row = _maybe_append_llm_narrative(row)
     return _review_report_item(row)
+
+
+def _maybe_append_llm_narrative(row):
+    """报告主体是纯 SQL 统计;只有用户配置了 LLM api_key 时才追加叙事段落,失败静默跳过。"""
+    marker = "## AI 叙事总结"
+    markdown = str(row["markdown"] or "")
+    if marker in markdown:
+        return row
+    with get_connection() as connection:
+        llm_value = get_llm_settings_private(connection)
+    if not (llm_value.get("api_key") and llm_value.get("base_url") and llm_value.get("model")):
+        return row
+    try:
+        provider = build_llm_provider(llm_value)
+        prompt = (
+            "以下是一份由本地统计生成的 AI 对话复盘报告。请用中文写一段 150-300 字的叙事总结,"
+            "概括这段时间的使用重心、值得注意的变化和一条建议。不要复述数字列表。\n\n"
+            + markdown[:6000]
+        )
+        result = provider.generate_json(prompt, {"narrative": "string"})
+        narrative = str(result.output.get("narrative") or "").strip()
+        if not narrative:
+            return row
+        updated = markdown.rstrip() + f"\n\n{marker}(可选增强,由 {result.model_name} 生成)\n\n{narrative}\n"
+        with transaction() as connection:
+            connection.execute("UPDATE review_reports SET markdown = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (updated, row["id"]))
+            refreshed = connection.execute("SELECT * FROM review_reports WHERE id = ?", (row["id"],)).fetchone()
+        return refreshed if refreshed is not None else row
+    except Exception:  # noqa: BLE001 - 叙事是增强项,任何失败(含 LLMProviderError)都不能影响统计报告
+        return row
 
 
 @router.get("/reports/{report_id}/markdown")
@@ -1043,6 +1074,7 @@ def read_app_settings() -> AppSettings:
         analysis_concurrency=preferences.analysis_concurrency,
         privacy_local_first=preferences.privacy_local_first,
         backup_reminder_enabled=preferences.backup_reminder_enabled,
+        auto_weekly_report=preferences.auto_weekly_report,
     )
 
 

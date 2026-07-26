@@ -10,6 +10,7 @@ from app.api.routes import advanced_router, router
 from app.config import settings
 from app.core import auto_rescan, download_watch
 from app.db.connection import get_connection
+from app.db.repository import maybe_generate_weekly_report
 from app.db.schema import init_db
 
 
@@ -17,6 +18,11 @@ from app.db.schema import init_db
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     with get_connection() as connection:
         init_db(connection)
+        try:
+            maybe_generate_weekly_report(connection)  # 偏好开启时,本周首启自动生成周报(纯 SQL)
+        except Exception:  # noqa: BLE001 - 自动周报失败不能阻塞启动
+            pass
+        connection.commit()
     if settings.auto_rescan_enabled:
         auto_rescan.start()
     if settings.download_watch_enabled:

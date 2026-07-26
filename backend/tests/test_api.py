@@ -481,7 +481,12 @@ def test_tags_projects_analysis_queue_prompts_and_llm_settings(tmp_path: Path, m
         json={"analysis_concurrency": 3, "privacy_local_first": False, "backup_reminder_enabled": False},
     )
     assert preferences.status_code == 200
-    assert preferences.json() == {"analysis_concurrency": 3, "privacy_local_first": False, "backup_reminder_enabled": False}
+    assert preferences.json() == {
+        "analysis_concurrency": 3,
+        "privacy_local_first": False,
+        "backup_reminder_enabled": False,
+        "auto_weekly_report": False,
+    }
 
     app_settings = client.get("/api/settings/app")
     assert app_settings.status_code == 200
@@ -875,6 +880,81 @@ def test_download_watcher_imports_only_new_export_packages(tmp_path: Path) -> No
     statuses = {item["file_name"]: item["status"] for item in body["recent"]}
     assert statuses["old-export.zip"] == "baseline"
     assert statuses["chatgpt-export-2026.zip"] == "imported"
+
+
+def test_review_report_v1_contains_statistics_sections(tmp_path: Path) -> None:
+    settings.database_path = tmp_path / "review-v1.sqlite3"
+    with get_connection(settings.database_path) as connection:
+        init_db(connection)
+        connection.execute(
+            "INSERT INTO sources(id, kind, name, original_path, file_hash) VALUES (1, 'chatgpt', 'test', 'test', 'hash-review')",
+        )
+        # 本周三场(不同日期/时段/长度),上周一场(用于环比与话题变化)。
+        from datetime import date, timedelta
+
+        monday = date.today() - timedelta(days=date.today().weekday())
+        samples = [
+            (monday.isoformat() + "T09:15:00Z", "LangGraph 路线图", ["AI / RAG / Agent"], 6, 3, 3),
+            (monday.isoformat() + "T21:40:00Z", "FastAPI deploy 问题", ["编程开发"], 2, 1, 1),
+            ((monday + timedelta(days=1)).isoformat() + "T14:05:00Z", "周报 pipeline 设计", ["编程开发"], 10, 5, 5),
+        ]
+        last_week = (monday - timedelta(days=3)).isoformat() + "T10:00:00Z"
+        samples.append((last_week, "旧话题:旅行规划", ["生活"], 4, 2, 2))
+        for index, (created_at, title, tags, total, users, assistants) in enumerate(samples):
+            conversation = ImportedConversation(
+                source_kind="chatgpt",
+                source_conversation_id=f"conv-review-{index}",
+                title=title,
+                created_at=created_at,
+                updated_at=created_at,
+                metadata={},
+                raw={},
+                content_hash=f"review-hash-{index}",
+                messages=[
+                    ImportedMessage(None, ordinal, "user" if ordinal % 2 == 0 else "assistant", f"{title} 内容 {ordinal}", created_at, {}, {}, f"review-msg-{index}-{ordinal}")
+                    for ordinal in range(total)
+                ],
+            )
+            assert insert_conversation(connection, source_id=1, conversation=conversation)
+            connection.execute(
+                "UPDATE conversations SET tags_json = ?, user_message_count = ?, assistant_message_count = ? WHERE source_conversation_id = ?",
+                (json.dumps(tags, ensure_ascii=False), users, assistants, f"conv-review-{index}"),
+            )
+        connection.commit()
+
+    client = TestClient(app)
+    response = client.post("/api/reports/generate", json={"report_type": "weekly"})
+    assert response.status_code == 200
+    markdown = response.json()["markdown"]
+
+    # 统计版复盘 v1 的六个板块全部存在。
+    for section in ("## 平台环比", "## 每日节奏", "## 活跃时段", "## 高频主题词", "## 亮点对话", "## 话题变化"):
+        assert section in markdown, f"missing section {section}"
+    assert "周报 pipeline 设计" in markdown  # 亮点对话:最长
+    assert "生活" in markdown  # 上周有、本周消失的话题
+    # 没配置 LLM key:不出现叙事段落。
+    assert "## AI 叙事总结" not in markdown
+    stats = response.json()["stats"]
+    assert stats["daily_counts"]
+    assert stats["keywords"]
+
+    # 偏好开关往返 + 自动周报。
+    put = client.put(
+        "/api/settings/app/preferences",
+        json={"analysis_concurrency": 1, "privacy_local_first": True, "backup_reminder_enabled": True, "auto_weekly_report": True},
+    )
+    assert put.status_code == 200
+    assert put.json()["auto_weekly_report"] is True
+    with get_connection(settings.database_path) as connection:
+        connection.execute("DELETE FROM review_reports")
+        connection.commit()
+        from app.db.repository import maybe_generate_weekly_report
+
+        generated = maybe_generate_weekly_report(connection)
+        assert generated is not None
+        # 本周已有周报:不重复生成。
+        assert maybe_generate_weekly_report(connection) is None
+        connection.commit()
 
 
 def test_agent_rescan_replaces_existing_conversation(tmp_path: Path) -> None:

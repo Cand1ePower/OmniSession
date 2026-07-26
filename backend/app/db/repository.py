@@ -1832,6 +1832,7 @@ def generate_review_report(
         SELECT conversations.id, conversations.title, conversations.platform, conversations.project,
             conversations.summary, conversations.tags_json, conversations.analysis_status,
             conversations.created_at, conversations.updated_at, conversations.imported_at,
+            conversations.message_count, conversations.user_message_count, conversations.assistant_message_count,
             conversation_analyses.generated_title, conversation_analyses.topics_json,
             conversation_analyses.key_points_json, conversation_analyses.decisions_json,
             conversation_analyses.todo_items_json, conversation_analyses.reusable_knowledge_json,
@@ -1843,7 +1844,16 @@ def generate_review_report(
         """,
         (start, end),
     ).fetchall()
-    stats = _report_stats(rows)
+    prev_start, prev_end = _previous_period(start, end)
+    previous_rows = connection.execute(
+        """
+        SELECT platform, tags_json
+        FROM conversations
+        WHERE date(COALESCE(created_at, imported_at)) BETWEEN date(?) AND date(?)
+        """,
+        (prev_start, prev_end),
+    ).fetchall()
+    stats = _report_stats(rows, previous_rows=previous_rows, prev_start=prev_start, prev_end=prev_end)
     title = _report_title(report_type, start, end)
     markdown = _review_markdown(report_type=report_type, title=title, period_start=start, period_end=end, rows=rows, stats=stats)
     source_ids = [int(row["id"]) for row in rows]
@@ -1870,6 +1880,21 @@ def generate_review_report(
     if row is None:
         raise RuntimeError("review report was not saved")
     return row
+
+
+def maybe_generate_weekly_report(connection: sqlite3.Connection) -> sqlite3.Row | None:
+    """偏好开启「每周自动」且本周还没有周报时,生成一份(纯 SQL,启动时调用)。"""
+    preferences = get_app_preferences(connection)
+    if not preferences.get("auto_weekly_report"):
+        return None
+    start, end = _report_period("weekly", period_start=None, period_end=None)
+    existing = connection.execute(
+        "SELECT id FROM review_reports WHERE report_type = 'weekly' AND period_start = ? AND period_end = ?",
+        (start, end),
+    ).fetchone()
+    if existing is not None:
+        return None
+    return generate_review_report(connection, report_type="weekly")
 
 
 def list_review_reports(connection: sqlite3.Connection, *, report_type: str | None = None, limit: int = 50) -> list[sqlite3.Row]:
@@ -2172,6 +2197,7 @@ def get_app_preferences(connection: sqlite3.Connection) -> dict:
         "analysis_concurrency": max(1, min(int(value.get("analysis_concurrency", 1) or 1), 10)),
         "privacy_local_first": bool(value.get("privacy_local_first", True)),
         "backup_reminder_enabled": bool(value.get("backup_reminder_enabled", True)),
+        "auto_weekly_report": bool(value.get("auto_weekly_report", False)),
     }
 
 
@@ -2182,6 +2208,7 @@ def save_app_preferences(connection: sqlite3.Connection, *, value: dict) -> dict
         "analysis_concurrency": max(1, min(analysis_concurrency, 10)),
         "privacy_local_first": bool(value.get("privacy_local_first", current["privacy_local_first"])),
         "backup_reminder_enabled": bool(value.get("backup_reminder_enabled", current["backup_reminder_enabled"])),
+        "auto_weekly_report": bool(value.get("auto_weekly_report", current["auto_weekly_report"])),
     }
     connection.execute(
         """
@@ -2536,7 +2563,13 @@ def _report_title(report_type: str, start: str, end: str) -> str:
     return f"{name} {start}" if start == end else f"{name} {start} 至 {end}"
 
 
-def _report_stats(rows: list[sqlite3.Row]) -> dict:
+def _report_stats(
+    rows: list[sqlite3.Row],
+    *,
+    previous_rows: list[sqlite3.Row] | None = None,
+    prev_start: str = "",
+    prev_end: str = "",
+) -> dict:
     platform_counts: dict[str, int] = {}
     project_counts: dict[str, int] = {}
     tag_counts: dict[str, int] = {}
@@ -2556,6 +2589,15 @@ def _report_stats(rows: list[sqlite3.Row]) -> dict:
         todo_count += len(_json_list(row["todo_items_json"]))
         knowledge_count += len(_json_list(row["reusable_knowledge_json"]))
         decision_count += len(_json_list(row["decisions_json"]))
+
+    prev_platform_counts: dict[str, int] = {}
+    prev_tag_counts: dict[str, int] = {}
+    for row in previous_rows or []:
+        platform = row["platform"] or "Unknown"
+        prev_platform_counts[platform] = prev_platform_counts.get(platform, 0) + 1
+        for tag in _json_list(row["tags_json"]):
+            prev_tag_counts[tag] = prev_tag_counts.get(tag, 0) + 1
+
     return {
         "conversation_count": len(rows),
         "analyzed_count": analyzed,
@@ -2565,7 +2607,102 @@ def _report_stats(rows: list[sqlite3.Row]) -> dict:
         "todo_count": todo_count,
         "knowledge_count": knowledge_count,
         "decision_count": decision_count,
+        "daily_counts": _daily_counts(rows),
+        "heatmap": _activity_heatmap(rows),
+        "keywords": _top_keywords(rows),
+        "previous_period": {"start": prev_start, "end": prev_end, "conversation_count": len(previous_rows or [])},
+        "prev_platform_counts": prev_platform_counts,
+        "new_tags": sorted(set(tag_counts) - set(prev_tag_counts)),
+        "gone_tags": sorted(set(prev_tag_counts) - set(tag_counts)),
     }
+
+
+def _previous_period(start: str, end: str) -> tuple[str, str]:
+    """紧邻本期之前、等长的上一期(用于环比)。"""
+    try:
+        start_date = date.fromisoformat(start[:10])
+        end_date = date.fromisoformat(end[:10])
+    except ValueError:
+        return start, end
+    length = (end_date - start_date).days + 1
+    prev_end = start_date - timedelta(days=1)
+    prev_start = prev_end - timedelta(days=length - 1)
+    return prev_start.isoformat(), prev_end.isoformat()
+
+
+def _row_moment(row: sqlite3.Row) -> tuple[str, int] | None:
+    """(日期, 小时);时间格式宽容处理(ISO 'T' 或 SQLite 空格分隔),解析不了返回 None。"""
+    value = str(row["created_at"] or row["imported_at"] or "")
+    if len(value) < 10:
+        return None
+    day = value[:10]
+    hour = 0
+    if len(value) >= 13 and value[10] in ("T", " "):
+        try:
+            hour = max(0, min(23, int(value[11:13])))
+        except ValueError:
+            hour = 0
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        return None
+    return day, hour
+
+
+def _daily_counts(rows: list[sqlite3.Row]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in rows:
+        moment = _row_moment(row)
+        if moment:
+            counts[moment[0]] = counts.get(moment[0], 0) + 1
+    return dict(sorted(counts.items()))
+
+
+_HEATMAP_SEGMENTS = ("凌晨 0-6", "上午 6-12", "下午 12-18", "晚上 18-24")
+_WEEKDAY_NAMES = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+
+def _activity_heatmap(rows: list[sqlite3.Row]) -> dict[str, list[int]]:
+    """星期 × 四个时段的对话数。"""
+    grid = {name: [0, 0, 0, 0] for name in _WEEKDAY_NAMES}
+    for row in rows:
+        moment = _row_moment(row)
+        if not moment:
+            continue
+        day, hour = moment
+        weekday = _WEEKDAY_NAMES[date.fromisoformat(day).weekday()]
+        grid[weekday][min(hour // 6, 3)] += 1
+    return grid
+
+
+_KEYWORD_STOPWORDS = {
+    "the", "and", "for", "with", "how", "what", "why", "this", "that", "from", "into",
+    "help", "make", "need", "want", "use", "using", "can", "not", "you", "your",
+}
+
+
+def _top_keywords(rows: list[sqlite3.Row], *, limit: int = 12) -> list[tuple[str, int]]:
+    """高频主题词:标签(权重 2)+ 标题里的拉丁词。中文词依赖标签规则(FTS unicode61 不分中文词)。"""
+    counts: dict[str, int] = {}
+    for row in rows:
+        for tag in _json_list(row["tags_json"]):
+            if tag and tag != "其他":
+                counts[tag] = counts.get(tag, 0) + 2
+        for token in re.findall(r"[A-Za-z][A-Za-z0-9_+.#-]{1,}", str(row["title"] or "")):
+            word = token.casefold()
+            if len(word) >= 3 and word not in _KEYWORD_STOPWORDS:
+                counts[word] = counts.get(word, 0) + 1
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    return ranked[:limit]
+
+
+def _highlight_conversations(rows: list[sqlite3.Row]) -> dict[str, list[sqlite3.Row]]:
+    longest = sorted(rows, key=lambda row: -(row["message_count"] or 0))[:3]
+    roundtrips = sorted(
+        rows,
+        key=lambda row: -min(row["user_message_count"] or 0, row["assistant_message_count"] or 0),
+    )[:3]
+    return {"longest": longest, "roundtrips": roundtrips}
 
 
 def _review_markdown(*, report_type: str, title: str, period_start: str, period_end: str, rows: list[sqlite3.Row], stats: dict) -> str:
@@ -2584,8 +2721,62 @@ def _review_markdown(*, report_type: str, title: str, period_start: str, period_
         _counts_sentence("项目", stats["project_counts"]),
         _counts_sentence("主题", stats["tag_counts"]),
         "",
-        "## 主要推进",
+        "## 平台环比",
     ]
+    previous = stats.get("previous_period") or {}
+    prev_total = int(previous.get("conversation_count") or 0)
+    delta = stats["conversation_count"] - prev_total
+    delta_text = f"+{delta}" if delta > 0 else str(delta)
+    lines.append(
+        f"- 本期 {stats['conversation_count']} 场,上期({previous.get('start', '?')} 至 {previous.get('end', '?')}){prev_total} 场,环比 {delta_text}。"
+    )
+    prev_platforms = stats.get("prev_platform_counts") or {}
+    for platform in sorted(set(stats["platform_counts"]) | set(prev_platforms)):
+        now_count = stats["platform_counts"].get(platform, 0)
+        before = prev_platforms.get(platform, 0)
+        platform_delta = now_count - before
+        marker = f"+{platform_delta}" if platform_delta > 0 else str(platform_delta)
+        lines.append(f"- {platform}:{now_count}(上期 {before},{marker})")
+
+    daily = stats.get("daily_counts") or {}
+    if daily:
+        lines.extend(["", "## 每日节奏"])
+        peak = max(daily.values())
+        for day, count in daily.items():
+            bar = "▇" * max(1, round(count / peak * 12))
+            lines.append(f"- {day} {bar} {count}")
+
+    heatmap = stats.get("heatmap") or {}
+    if any(sum(cells) for cells in heatmap.values()):
+        lines.extend(["", "## 活跃时段", "", "| | " + " | ".join(_HEATMAP_SEGMENTS) + " |", "|---|---|---|---|---|"])
+        for weekday in _WEEKDAY_NAMES:
+            cells = heatmap.get(weekday, [0, 0, 0, 0])
+            lines.append(f"| {weekday} | " + " | ".join(str(cell) if cell else "·" for cell in cells) + " |")
+
+    keywords = stats.get("keywords") or []
+    if keywords:
+        lines.extend(["", "## 高频主题词"])
+        lines.append("- " + "、".join(f"{word}({count})" for word, count in keywords))
+
+    highlights = _highlight_conversations(rows)
+    if rows:
+        lines.extend(["", "## 亮点对话"])
+        for row in highlights["longest"]:
+            lines.append(f"- 最长:[#{row['id']}] {row['title']}({row['message_count']} 条消息)")
+        for row in highlights["roundtrips"]:
+            turns = min(row["user_message_count"] or 0, row["assistant_message_count"] or 0)
+            lines.append(f"- 来回最多:[#{row['id']}] {row['title']}({turns} 轮往返)")
+
+    new_tags = stats.get("new_tags") or []
+    gone_tags = stats.get("gone_tags") or []
+    if new_tags or gone_tags:
+        lines.extend(["", "## 话题变化"])
+        if new_tags:
+            lines.append(f"- 新出现:{'、'.join(new_tags[:10])}")
+        if gone_tags:
+            lines.append(f"- 上期有、本期消失:{'、'.join(gone_tags[:10])}")
+
+    lines.extend(["", "## 主要推进"])
     if rows:
         for row in rows[:20]:
             summary = row["summary"] or _first_text(_json_list(row["key_points_json"])) or "暂无摘要"
