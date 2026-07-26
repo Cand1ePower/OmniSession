@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useRef, useState } from 'react'
+﻿import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import './App.css'
 
@@ -274,6 +274,8 @@ type AppSettings = {
   privacy_local_first: boolean
   backup_reminder_enabled: boolean
   auto_weekly_report: boolean
+  auto_backup_enabled: boolean
+  backup_dir: string
 }
 
 type AppPreferences = {
@@ -281,6 +283,8 @@ type AppPreferences = {
   privacy_local_first: boolean
   backup_reminder_enabled: boolean
   auto_weekly_report: boolean
+  auto_backup_enabled: boolean
+  backup_dir: string
 }
 
 type BackupInfo = {
@@ -1691,6 +1695,8 @@ function SettingsView({
   const [privacyLocalFirst, setPrivacyLocalFirst] = useState(true)
   const [backupReminderEnabled, setBackupReminderEnabled] = useState(true)
   const [autoWeeklyReport, setAutoWeeklyReport] = useState(false)
+  const [autoBackupEnabled, setAutoBackupEnabled] = useState(false)
+  const [backupDir, setBackupDir] = useState('')
 
   useEffect(() => {
     setProjectRuleDrafts(projectRules)
@@ -1701,6 +1707,8 @@ function SettingsView({
     setPrivacyLocalFirst(appSettings.privacy_local_first ?? true)
     setBackupReminderEnabled(appSettings.backup_reminder_enabled ?? true)
     setAutoWeeklyReport(appSettings.auto_weekly_report ?? false)
+    setAutoBackupEnabled(appSettings.auto_backup_enabled ?? false)
+    setBackupDir(appSettings.backup_dir ?? '')
   }, [appSettings])
 
   function saveRuleDrafts() {
@@ -1717,6 +1725,8 @@ function SettingsView({
       privacy_local_first: privacyLocalFirst,
       backup_reminder_enabled: backupReminderEnabled,
       auto_weekly_report: autoWeeklyReport,
+      auto_backup_enabled: autoBackupEnabled,
+      backup_dir: backupDir.trim(),
     })
   }
 
@@ -1751,7 +1761,17 @@ function SettingsView({
                 <input type="checkbox" checked={autoWeeklyReport} onChange={(event) => setAutoWeeklyReport(event.target.checked)} />
                 <span>每周自动生成周报</span>
               </label>
+              <label>
+                <input type="checkbox" checked={autoBackupEnabled} onChange={(event) => setAutoBackupEnabled(event.target.checked)} />
+                <span>每周自动备份数据库（滚动保留 5 份）</span>
+              </label>
             </div>
+            {autoBackupEnabled && (
+              <label>
+                <span>备份目录（留空 = 数据目录下的 backups；填 OneDrive / NAS 路径即自动异地）</span>
+                <input value={backupDir} onChange={(event) => setBackupDir(event.target.value)} placeholder="例如 D:\OneDrive\OmniSessionBackups" />
+              </label>
+            )}
             <p className="muted">数据库：{appSettings?.database_path ?? '未知'}</p>
           </div>
         </Panel>
@@ -2018,6 +2038,7 @@ function ReportsView({
                 导出
               </a>
             </header>
+            <ReportCharts stats={latest.stats} />
             <pre>{latest.markdown}</pre>
           </article>
         </div>
@@ -2025,6 +2046,65 @@ function ReportsView({
         <EmptyState title="还没有复盘报告" body="点击今日、本周或月度生成按钮，系统会基于已导入和已分析对话生成 Markdown 报告。" />
       )}
     </section>
+  )
+}
+
+// 报告图表:stats_json 里已有每日节奏与活跃时段数据,这里画成真图表(纯 CSS,零依赖)。
+const HEATMAP_SEGMENTS = ['凌晨', '上午', '下午', '晚上']
+const WEEKDAY_NAMES = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+
+function ReportCharts({ stats }: { stats: Record<string, unknown> }) {
+  const daily = (stats?.daily_counts ?? {}) as Record<string, number>
+  const heatmap = (stats?.heatmap ?? {}) as Record<string, number[]>
+  const dailyEntries = Object.entries(daily)
+  const dailyMax = Math.max(1, ...dailyEntries.map(([, count]) => count))
+  const heatMax = Math.max(1, ...WEEKDAY_NAMES.flatMap((day) => heatmap[day] ?? []))
+  const hasHeatmap = WEEKDAY_NAMES.some((day) => (heatmap[day] ?? []).some((cell) => cell > 0))
+  if (!dailyEntries.length && !hasHeatmap) return null
+  return (
+    <div className="report-charts">
+      {dailyEntries.length > 0 && (
+        <div className="chart-block">
+          <small>每日对话数</small>
+          <div className="daily-bars">
+            {dailyEntries.map(([day, count]) => (
+              <div className="daily-bar" key={day} title={`${day}：${count} 场`}>
+                <div className="daily-bar-fill" style={{ height: `${Math.max(6, (count / dailyMax) * 100)}%` }} />
+                <span>{day.slice(5)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {hasHeatmap && (
+        <div className="chart-block">
+          <small>活跃时段</small>
+          <div className="heatmap-grid">
+            <span />
+            {HEATMAP_SEGMENTS.map((segment) => (
+              <span className="heatmap-label" key={segment}>
+                {segment}
+              </span>
+            ))}
+            {WEEKDAY_NAMES.map((day) => (
+              <Fragment key={day}>
+                <span className="heatmap-label">{day}</span>
+                {(heatmap[day] ?? [0, 0, 0, 0]).map((count, segmentIndex) => (
+                  <span
+                    className="heatmap-cell"
+                    key={`${day}-${segmentIndex}`}
+                    title={`${day} ${HEATMAP_SEGMENTS[segmentIndex]}：${count} 场`}
+                    style={{ background: `rgba(212, 208, 200, ${count ? 0.12 + (count / heatMax) * 0.55 : 0.03})` }}
+                  >
+                    {count || ''}
+                  </span>
+                ))}
+              </Fragment>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
   )
 }
 

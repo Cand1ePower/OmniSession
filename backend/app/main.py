@@ -8,7 +8,9 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import advanced_router, router
 from app.config import settings
-from app.core import auto_rescan, download_watch
+import threading
+
+from app.core import auto_backup, auto_rescan, download_watch
 from app.db.connection import get_connection
 from app.db.repository import maybe_generate_weekly_report
 from app.db.schema import init_db
@@ -23,6 +25,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         except Exception:  # noqa: BLE001 - 自动周报失败不能阻塞启动
             pass
         connection.commit()
+    # 自动备份可能要压缩几百 MB 的库,放后台线程,绝不阻塞启动。
+    threading.Thread(target=_safe_auto_backup, name="auto-backup", daemon=True).start()
     if settings.auto_rescan_enabled:
         auto_rescan.start()
     if settings.download_watch_enabled:
@@ -30,6 +34,13 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     yield
     auto_rescan.stop()
     download_watch.stop()
+
+
+def _safe_auto_backup() -> None:
+    try:
+        auto_backup.maybe_auto_backup()
+    except Exception:  # noqa: BLE001 - 自动备份失败不能影响应用
+        pass
 
 
 def create_app() -> FastAPI:

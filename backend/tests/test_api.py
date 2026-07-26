@@ -488,6 +488,8 @@ def test_tags_projects_analysis_queue_prompts_and_llm_settings(tmp_path: Path, m
         "privacy_local_first": False,
         "backup_reminder_enabled": False,
         "auto_weekly_report": False,
+        "auto_backup_enabled": False,
+        "backup_dir": "",
     }
 
     app_settings = client.get("/api/settings/app")
@@ -1188,6 +1190,59 @@ def test_extension_export_task_flow(tmp_path: Path) -> None:
     assert stale["task"] is None
     statuses = [item["status"] for item in client.get("/api/extension/status").json()["requests"] if item["platform"] == "chatgpt"]
     assert "failed" in statuses
+
+
+def test_auto_backup_creates_rolls_and_respects_interval(tmp_path: Path) -> None:
+    from app.core import auto_backup
+
+    settings.database_path = tmp_path / "auto-backup.sqlite3"
+    with get_connection(settings.database_path) as connection:
+        init_db(connection)
+
+    backup_dir = tmp_path / "backups"
+    client = TestClient(app)
+
+    # 默认关闭:不产生备份。
+    assert auto_backup.maybe_auto_backup() is None
+
+    put = client.put(
+        "/api/settings/app/preferences",
+        json={
+            "analysis_concurrency": 1,
+            "privacy_local_first": True,
+            "backup_reminder_enabled": True,
+            "auto_weekly_report": False,
+            "auto_backup_enabled": True,
+            "backup_dir": str(backup_dir),
+        },
+    )
+    assert put.status_code == 200
+    assert put.json()["auto_backup_enabled"] is True
+
+    created = auto_backup.maybe_auto_backup()
+    assert created is not None and created.exists()
+    assert created.parent == backup_dir
+    with zipfile.ZipFile(created) as archive:
+        assert "conversations.sqlite3" in archive.namelist()
+        assert "metadata.json" in archive.namelist()
+
+    # 7 天间隔:同日再跑不重复备份。
+    assert auto_backup.maybe_auto_backup() is None
+
+    # 滚动保留:预置 6 份旧备份 + 清掉间隔标记后再备份一次 → 只留最近 5 份。
+    for index in range(6):
+        (backup_dir / f"{auto_backup.BACKUP_PREFIX}2026010{index}-000000.zip").write_bytes(b"old")
+    with get_connection(settings.database_path) as connection:
+        connection.execute("DELETE FROM app_settings WHERE key = 'auto_backup_last'")
+        connection.commit()
+    assert auto_backup.maybe_auto_backup() is not None
+    remaining = sorted(backup_dir.glob(f"{auto_backup.BACKUP_PREFIX}*.zip"))
+    assert len(remaining) == auto_backup.AUTO_BACKUP_KEEP
+
+    # 手动导出接口仍工作(共享同一构建函数)。
+    export = client.get("/api/backup/export")
+    assert export.status_code == 200
+    assert export.headers["content-type"] == "application/zip"
 
 
 def test_agent_rescan_replaces_existing_conversation(tmp_path: Path) -> None:
