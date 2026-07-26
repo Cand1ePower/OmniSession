@@ -228,6 +228,7 @@ def _migrate_conversations(connection: sqlite3.Connection) -> None:
         "analysis_error": "ALTER TABLE conversations ADD COLUMN analysis_error TEXT",
         "import_status": "ALTER TABLE conversations ADD COLUMN import_status TEXT NOT NULL DEFAULT 'normalized'",
         "import_error": "ALTER TABLE conversations ADD COLUMN import_error TEXT",
+        "starred": "ALTER TABLE conversations ADD COLUMN starred INTEGER NOT NULL DEFAULT 0",
     }
     for column, statement in migrations.items():
         if column not in existing:
