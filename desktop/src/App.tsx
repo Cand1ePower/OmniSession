@@ -199,6 +199,7 @@ type ReviewReport = {
 
 type EnhancedSearchResult = {
   conversation_id: number
+  message_id?: number | null
   title: string
   platform: string
   project: string
@@ -416,6 +417,7 @@ function App() {
   const [requestingSync, setRequestingSync] = useState<string | null>(null)
   const extensionRequestStatusRef = useRef<Map<number, string> | null>(null)
   const detailPanelRef = useRef<HTMLElement | null>(null)
+  const targetMessageRef = useRef<number | null>(null)
   const [timeline, setTimeline] = useState<TimelineItem[]>([])
   const [reports, setReports] = useState<ReviewReport[]>([])
   const [searchResults, setSearchResults] = useState<EnhancedSearchResult[]>([])
@@ -431,6 +433,7 @@ function App() {
   const [projectFilter, setProjectFilter] = useState('')
   const [query, setQuery] = useState('')
   const [enhancedQuery, setEnhancedQuery] = useState('')
+  const [searchDays, setSearchDays] = useState('')
   const [sort, setSort] = useState('activity_desc')
   const [trendMode, setTrendMode] = useState<'7d' | '30d' | '12m'>('7d')
   const [timelineGrain, setTimelineGrain] = useState<'day' | 'week' | 'month'>('day')
@@ -728,6 +731,7 @@ function App() {
     const params = new URLSearchParams({ q: needle, limit: '200' })
     if (platformFilter) params.set('platform', platformFilter)
     if (projectFilter) params.set('project', projectFilter)
+    if (searchDays) params.set('days', searchDays)
     const response = await fetch(`${API_BASE}/search/enhanced?${params}`)
     if (!response.ok) {
       setError(`增强搜索失败：${response.status}`)
@@ -764,7 +768,7 @@ function App() {
       void runEnhancedSearch().catch((cause) => setError(cause instanceof Error ? cause.message : '搜索失败'))
     }, 180)
     return () => window.clearTimeout(timer)
-  }, [platformFilter, projectFilter])
+  }, [platformFilter, projectFilter, searchDays])
 
   // 扩展导入任务进行中时轮询状态;任务完成/失败时弹出对应提示(如"留意邮箱")。
   useEffect(() => {
@@ -964,6 +968,11 @@ function App() {
     }
   }
 
+  function openSearchHit(conversationId: number, messageId: number | null) {
+    targetMessageRef.current = messageId
+    setSelectedId(conversationId)
+  }
+
   function openPlatform(platform: string) {
     setPlatformFilter(platform)
     setView('conversations')
@@ -1091,11 +1100,13 @@ function App() {
             projects={projects}
             platformFilter={platformFilter}
             projectFilter={projectFilter}
+            timeRange={searchDays}
             onQuery={setEnhancedQuery}
             onPlatform={setPlatformFilter}
             onProject={setProjectFilter}
+            onTimeRange={setSearchDays}
             onSearch={() => void runEnhancedSearch()}
-            onSelect={setSelectedId}
+            onSelect={(id, messageId) => openSearchHit(id, messageId ?? null)}
           />
         )}
 
@@ -1151,6 +1162,10 @@ function App() {
           loading={loadingDetail}
           query={query}
           projects={projects}
+          targetMessageId={targetMessageRef.current}
+          onTargetConsumed={() => {
+            targetMessageRef.current = null
+          }}
           onClose={() => setSelectedId(null)}
           onAssignProject={(conversationId, project) => void assignProject(conversationId, project)}
           onSaveConversation={(conversationId, payload) => void saveConversationEdits(conversationId, payload)}
@@ -1571,9 +1586,11 @@ function EnhancedSearchView({
   projects,
   platformFilter,
   projectFilter,
+  timeRange,
   onQuery,
   onPlatform,
   onProject,
+  onTimeRange,
   onSearch,
   onSelect,
 }: {
@@ -1583,11 +1600,13 @@ function EnhancedSearchView({
   projects: ProjectSummary[]
   platformFilter: string
   projectFilter: string
+  timeRange: string
   onQuery: (value: string) => void
   onPlatform: (value: string) => void
   onProject: (value: string) => void
+  onTimeRange: (value: string) => void
   onSearch: () => void
-  onSelect: (id: number) => void
+  onSelect: (id: number, messageId?: number | null) => void
 }) {
   return (
     <section className="page-grid">
@@ -1618,6 +1637,13 @@ function EnhancedSearchView({
             </option>
           ))}
         </select>
+        <select value={timeRange} onChange={(event) => onTimeRange(event.target.value)}>
+          <option value="">全部时间</option>
+          <option value="7">最近 7 天</option>
+          <option value="30">最近 30 天</option>
+          <option value="90">最近 90 天</option>
+          <option value="365">最近一年</option>
+        </select>
       </div>
       <Panel title="搜索结果">
         {results.length ? (
@@ -1632,12 +1658,12 @@ function EnhancedSearchView({
   )
 }
 
-function SearchResultList({ results, query, onSelect }: { results: EnhancedSearchResult[]; query: string; onSelect: (id: number) => void }) {
+function SearchResultList({ results, query, onSelect }: { results: EnhancedSearchResult[]; query: string; onSelect: (id: number, messageId?: number | null) => void }) {
   return (
     <div className="search-results">
       {results.map((item) => (
         <article className="search-row" key={`${item.conversation_id}-${item.match_type}`}>
-          <button type="button" className="asset-main" onClick={() => onSelect(item.conversation_id)}>
+          <button type="button" className="asset-main" onClick={() => onSelect(item.conversation_id, item.message_id)}>
             <div className="job-main">
               <span className="status-pill">{searchMatchName(item.match_type)}</span>
               <small>score {item.score}</small>
@@ -2222,6 +2248,8 @@ function DetailView({
   loading,
   query,
   projects,
+  targetMessageId,
+  onTargetConsumed,
   onClose,
   onAssignProject,
   onSaveConversation,
@@ -2230,6 +2258,8 @@ function DetailView({
   loading: boolean
   query: string
   projects: ProjectSummary[]
+  targetMessageId: number | null
+  onTargetConsumed: () => void
   onClose: () => void
   onAssignProject: (conversationId: number, project: string) => void
   onSaveConversation: (conversationId: number, payload: { title: string; summary: string; project: string }) => void
@@ -2240,6 +2270,41 @@ function DetailView({
   const [showEdit, setShowEdit] = useState(false)
   const [showProcess, setShowProcess] = useState(false)
   const [expandedGroups, setExpandedGroups] = useState<Set<number>>(new Set())
+  const [hitIndex, setHitIndex] = useState(0)
+  const queryTerms = useMemo(() => query.trim().toLowerCase().split(/\s+/).filter(Boolean), [query])
+  const hitIds = useMemo(() => {
+    if (!queryTerms.length || !detail) return [] as number[]
+    return detail.messages
+      .filter((message) => {
+        const content = message.content.toLowerCase()
+        return queryTerms.every((term) => content.includes(term))
+      })
+      .map((message) => message.id)
+  }, [detail, queryTerms])
+
+  function scrollToMessage(messageId: number) {
+    const message = detail?.messages.find((item) => item.id === messageId)
+    if (message && !isDialogueRole(message.role)) setShowProcess(true)
+    window.setTimeout(() => {
+      const el = document.getElementById(`msg-${messageId}`)
+      if (el) {
+        el.scrollIntoView({ block: 'center' })
+        el.classList.add('flash')
+        window.setTimeout(() => el.classList.remove('flash'), 1600)
+      }
+    }, 120)
+  }
+
+  // 从搜索结果进来:直接滚动到命中的那条消息。
+  useEffect(() => {
+    if (!detail || !targetMessageId) return
+    const index = hitIds.indexOf(targetMessageId)
+    if (index >= 0) setHitIndex(index)
+    scrollToMessage(targetMessageId)
+    onTargetConsumed()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail?.id])
+
   const messageSegments = useMemo(() => segmentMessages(detail?.messages ?? []), [detail?.messages])
   const processCount = useMemo(
     () => messageSegments.filter((segment) => segment.kind === 'process').reduce((total, segment) => total + segment.messages.length, 0),
@@ -2289,6 +2354,33 @@ function DetailView({
           </button>
         </div>
       </header>
+      {hitIds.length > 0 && (
+        <div className="hit-nav">
+          <span>
+            “{query}” 命中 {Math.min(hitIndex + 1, hitIds.length)} / {hitIds.length} 处
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              const next = (hitIndex - 1 + hitIds.length) % hitIds.length
+              setHitIndex(next)
+              scrollToMessage(hitIds[next])
+            }}
+          >
+            ↑ 上一处
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const next = (hitIndex + 1) % hitIds.length
+              setHitIndex(next)
+              scrollToMessage(hitIds[next])
+            }}
+          >
+            ↓ 下一处
+          </button>
+        </div>
+      )}
       <section className="detail-subhead">
         <div className="subhead-line">
           <span>{detail.source_type}</span>
@@ -2365,7 +2457,7 @@ function DetailView({
         {messageSegments.map((segment, index) =>
           segment.kind === 'dialogue' ? (
             segment.messages.map((message) => (
-              <article className={`message ${message.role}`} key={message.id}>
+              <article className={`message ${message.role}`} key={message.id} id={`msg-${message.id}`}>
                 <header>
                   <strong>{roleName(message.role)}</strong>
                   <span>{formatDate(message.created_at)}</span>
@@ -2389,7 +2481,7 @@ function DetailView({
                 </button>
               )}
               {segment.messages.map((message) => (
-                <article className={`message process ${message.role}`} key={message.id}>
+                <article className={`message process ${message.role}`} key={message.id} id={`msg-${message.id}`}>
                   <header>
                     <strong>{roleName(message.role)}</strong>
                     <span>{formatDate(message.created_at)}</span>

@@ -561,11 +561,14 @@ def enhanced_search(
     platform: str | None = None,
     tag: str | None = None,
     project: str | None = None,
+    days: int | None = None,
     limit: int = 100,
 ) -> list[dict]:
     needle = query.casefold().strip()
     if not needle:
         return []
+    # 多关键词 AND:空格分隔的每个词都必须命中(中文子串匹配本就支持,这里补组合查询能力)。
+    terms = [term for term in needle.split() if term]
     clauses: list[str] = []
     params: list[object] = []
     if platform:
@@ -577,6 +580,9 @@ def enhanced_search(
     if tag:
         clauses.append("conversations.tags_json LIKE ?")
         params.append(f'%"{tag}"%')
+    if days and days > 0:
+        clauses.append("date(COALESCE(conversations.created_at, conversations.imported_at)) >= date('now', ?)")
+        params.append(f"-{int(days)} days")
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     rows = connection.execute(
         f"""
@@ -616,14 +622,26 @@ def enhanced_search(
         matches = []
         for match_type, value, weight in fields:
             text = str(value or "")
-            if needle in text.casefold():
-                matches.append((weight + text.casefold().count(needle), match_type, _snippet(text, needle)))
+            folded = text.casefold()
+            if all(term in folded for term in terms):
+                score = weight + sum(folded.count(term) for term in terms)
+                matches.append((score, match_type, _snippet(text, terms[0])))
         if not matches:
             continue
         score, match_type, snippet = sorted(matches, key=lambda item: item[0], reverse=True)[0]
+        # 内容命中时定位到第一条命中消息,前端可以直接滚动到那句话。
+        message_id = None
+        if match_type in ("clean_content", "raw_content"):
+            escaped = terms[0].replace("%", r"\%").replace("_", r"\_")
+            hit = connection.execute(
+                "SELECT id FROM messages WHERE conversation_id = ? AND content LIKE ? ESCAPE '\\' ORDER BY ordinal LIMIT 1",
+                (row["id"], f"%{escaped}%"),
+            ).fetchone()
+            message_id = int(hit["id"]) if hit else None
         results.append(
             {
                 "conversation_id": row["id"],
+                "message_id": message_id,
                 "title": row["title"],
                 "platform": row["platform"],
                 "project": row["project"],
