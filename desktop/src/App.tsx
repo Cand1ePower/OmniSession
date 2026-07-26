@@ -5,19 +5,8 @@ import './App.css'
 const queryApiBase = new URLSearchParams(window.location.search).get('apiBase')
 const API_BASE = queryApiBase ?? import.meta.env.VITE_API_BASE ?? 'http://127.0.0.1:8000/api'
 
-type ViewMode =
-  | 'dashboard'
-  | 'conversations'
-  | 'tags'
-  | 'projects'
-  | 'analysis'
-  | 'todos'
-  | 'knowledge'
-  | 'timeline'
-  | 'reports'
-  | 'search'
-  | 'settings'
-  | 'import'
+type ViewMode = 'search' | 'conversations' | 'review' | 'import' | 'settings'
+type ReviewTab = 'overview' | 'timeline' | 'reports'
 type ProviderKind = 'chatgpt' | 'gemini' | 'deepseek' | 'codex' | 'claude-code'
 
 type ImportTask = {
@@ -74,7 +63,6 @@ type ConversationDetail = ConversationListItem & {
   raw_content: string
   clean_content: string
   metadata: Record<string, unknown>
-  analysis?: ConversationAnalysis | null
   messages: MessageItem[]
 }
 
@@ -125,88 +113,6 @@ type ProjectSummary = {
   started_at?: string | null
   last_updated_at?: string | null
   top_tags: string[]
-}
-
-type AnalysisJob = {
-  id: number
-  conversation_id: number
-  status: string
-  model_name: string
-  prompt_version: string
-  error_message?: string | null
-  token_usage: Record<string, unknown>
-  title: string
-  platform: string
-  created_at: string
-  updated_at: string
-}
-
-type AnalysisQueueSummary = {
-  pending: number
-  analyzing: number
-  completed: number
-  failed: number
-  skipped: number
-  paused: number
-  total: number
-}
-
-type AnalysisWorkerStatus = {
-  running: boolean
-  batch_size: number
-  interval_seconds: number
-  started_at?: string | null
-  stopped_at?: string | null
-  last_run_at?: string | null
-  processed_jobs: number
-  failed_jobs: number
-  last_error: string
-  queue: AnalysisQueueSummary
-}
-
-type ConversationAnalysis = {
-  conversation_id: number
-  generated_title: string
-  summary: string
-  topics: string[]
-  tags: string[]
-  project_suggestion: string
-  intent: string
-  key_points: string[]
-  decisions: string[]
-  todo_items: string[]
-  reusable_knowledge: string[]
-  risk_notes: string[]
-  model_name: string
-  prompt_version: string
-  token_usage: Record<string, unknown>
-  created_at?: string | null
-  updated_at?: string | null
-}
-
-type TodoItem = {
-  id: string
-  content: string
-  status: string
-  conversation_id: number
-  conversation_title: string
-  platform: string
-  project: string
-  created_at?: string | null
-  analysis_updated_at?: string | null
-  tags: string[]
-}
-
-type KnowledgeItem = {
-  id: string
-  content: string
-  conversation_id: number
-  conversation_title: string
-  platform: string
-  project: string
-  created_at?: string | null
-  analysis_updated_at?: string | null
-  tags: string[]
 }
 
 type TimelineConversation = {
@@ -260,19 +166,6 @@ type EnhancedSearchResult = {
   analysis_status: string
 }
 
-type SemanticSearchResult = {
-  conversation_id: number
-  title: string
-  platform: string
-  project: string
-  created_at?: string | null
-  updated_at?: string | null
-  score: number
-  snippet: string
-  tags: string[]
-  analysis_status: string
-}
-
 type EmbeddingIndexStatus = {
   model_name: string
   provider: string
@@ -300,14 +193,6 @@ type DebugSnapshot = {
   llm_calls: DebugLogEntry[]
   errors: DebugLogEntry[]
   embedding_index: EmbeddingIndexStatus
-}
-
-type PromptVersion = {
-  name: string
-  prompt_text: string
-  prompt_schema: Record<string, unknown>
-  created_at: string
-  updated_at: string
 }
 
 type LLMSettings = {
@@ -396,13 +281,6 @@ type RuleApplyResponse = {
   updated_projects: number
 }
 
-type ConfigValidationResponse = {
-  ok: boolean
-  provider: string
-  model: string
-  message: string
-}
-
 type Provider = {
   kind: ProviderKind
   sourceKind: string
@@ -471,7 +349,8 @@ const providers: Provider[] = [
 const conversationPageSize = 80
 
 function App() {
-  const [view, setView] = useState<ViewMode>('dashboard')
+  const [view, setView] = useState<ViewMode>('search')
+  const [reviewTab, setReviewTab] = useState<ReviewTab>('overview')
   const [health, setHealth] = useState<'checking' | 'ok' | 'offline'>('checking')
   const [dashboard, setDashboard] = useState<DashboardResponse | null>(null)
   const [conversations, setConversations] = useState<ConversationListItem[]>([])
@@ -479,16 +358,9 @@ function App() {
   const [conversationHasMore, setConversationHasMore] = useState(false)
   const [tags, setTags] = useState<TagStat[]>([])
   const [projects, setProjects] = useState<ProjectSummary[]>([])
-  const [jobs, setJobs] = useState<AnalysisJob[]>([])
-  const [analysisQueue, setAnalysisQueue] = useState<AnalysisQueueSummary | null>(null)
-  const [analysisWorker, setAnalysisWorker] = useState<AnalysisWorkerStatus | null>(null)
-  const [todos, setTodos] = useState<TodoItem[]>([])
-  const [knowledge, setKnowledge] = useState<KnowledgeItem[]>([])
   const [timeline, setTimeline] = useState<TimelineItem[]>([])
   const [reports, setReports] = useState<ReviewReport[]>([])
   const [searchResults, setSearchResults] = useState<EnhancedSearchResult[]>([])
-  const [semanticResults, setSemanticResults] = useState<SemanticSearchResult[]>([])
-  const [embeddingStatus, setEmbeddingStatus] = useState<EmbeddingIndexStatus | null>(null)
   const [debugSnapshot, setDebugSnapshot] = useState<DebugSnapshot | null>(null)
   const [appSettings, setAppSettings] = useState<AppSettings | null>(null)
   const [backupInfo, setBackupInfo] = useState<BackupInfo | null>(null)
@@ -496,20 +368,13 @@ function App() {
   const [tagRules, setTagRules] = useState<TagRule[]>([])
   const [projectRules, setProjectRules] = useState<ProjectRule[]>([])
   const [ruleApplyResult, setRuleApplyResult] = useState<RuleApplyResponse | null>(null)
-  const [prompts, setPrompts] = useState<PromptVersion[]>([])
-  const [llm, setLlm] = useState<LLMSettings | null>(null)
-  const [embedding, setEmbedding] = useState<EmbeddingSettings | null>(null)
   const [detail, setDetail] = useState<ConversationDetail | null>(null)
-  const [similarConversations, setSimilarConversations] = useState<SemanticSearchResult[]>([])
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [platformFilter, setPlatformFilter] = useState('')
   const [tagFilter, setTagFilter] = useState('')
   const [projectFilter, setProjectFilter] = useState('')
-  const [statusFilter, setStatusFilter] = useState('')
   const [query, setQuery] = useState('')
   const [enhancedQuery, setEnhancedQuery] = useState('')
-  const [semanticQuery, setSemanticQuery] = useState('')
-  const [assetQuery, setAssetQuery] = useState('')
   const [sort, setSort] = useState('activity_desc')
   const [trendMode, setTrendMode] = useState<'7d' | '30d' | '12m'>('7d')
   const [timelineGrain, setTimelineGrain] = useState<'day' | 'week' | 'month'>('day')
@@ -518,10 +383,6 @@ function App() {
   const [loading, setLoading] = useState(false)
   const [loadingDetail, setLoadingDetail] = useState(false)
   const [importingKind, setImportingKind] = useState<ProviderKind | null>(null)
-  const [runningJobId, setRunningJobId] = useState<number | null>(null)
-  const [runningBatch, setRunningBatch] = useState(false)
-  const [queueAction, setQueueAction] = useState<string | null>(null)
-  const [workerAction, setWorkerAction] = useState<'start' | 'stop' | null>(null)
   const [generatingReport, setGeneratingReport] = useState<'daily' | 'weekly' | 'monthly' | null>(null)
   const [restoringBackup, setRestoringBackup] = useState(false)
   const [repairingDataQuality, setRepairingDataQuality] = useState<'preview' | 'apply' | null>(null)
@@ -529,11 +390,7 @@ function App() {
   const [applyingRules, setApplyingRules] = useState(false)
   const [savingPreferences, setSavingPreferences] = useState(false)
   const [exportingBackup, setExportingBackup] = useState(false)
-  const [validatingConfig, setValidatingConfig] = useState<'llm' | 'embedding' | null>(null)
-  const [rebuildingIndex, setRebuildingIndex] = useState(false)
   const [loadingMoreConversations, setLoadingMoreConversations] = useState(false)
-  const [newProjectName, setNewProjectName] = useState('')
-  const [newProjectSummary, setNewProjectSummary] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
@@ -557,22 +414,13 @@ function App() {
         loadConversations(),
         loadTags(),
         loadProjects(),
-        loadJobs(),
-        loadAnalysisQueue(),
-        loadAnalysisWorker(),
-        loadTodos(),
-        loadKnowledge(),
         loadTimeline(),
         loadReports(),
-        loadEmbeddingStatus(),
-        loadDebugSnapshot(),
         loadAppSettings(),
         loadBackupInfo(),
         loadDataQuality(),
         loadRules(),
-        loadPrompts(),
-        loadLLMSettings(),
-        loadEmbeddingSettings(),
+        loadDebugSnapshot(),
       ])
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '刷新失败')
@@ -602,7 +450,6 @@ function App() {
     if (platformFilter) params.set('platform', platformFilter)
     if (tagFilter) params.set('tag', tagFilter)
     if (projectFilter) params.set('project', projectFilter)
-    if (statusFilter) params.set('analysis_status', statusFilter)
     if (query.trim()) params.set('q', query.trim())
     const response = await fetch(`${API_BASE}/conversations/page?${params}`)
     if (!response.ok) throw new Error(`对话列表请求失败：${response.status}`)
@@ -635,45 +482,6 @@ function App() {
     const response = await fetch(`${API_BASE}/projects`)
     if (!response.ok) throw new Error(`项目请求失败：${response.status}`)
     setProjects((await response.json()) as ProjectSummary[])
-  }
-
-  async function loadJobs() {
-    const response = await fetch(`${API_BASE}/analysis/jobs?limit=200`)
-    if (!response.ok) throw new Error(`分析队列请求失败：${response.status}`)
-    setJobs((await response.json()) as AnalysisJob[])
-  }
-
-  async function loadAnalysisQueue() {
-    const response = await fetch(`${API_BASE}/analysis-queue`)
-    if (!response.ok) throw new Error(`分析队列摘要请求失败：${response.status}`)
-    setAnalysisQueue((await response.json()) as AnalysisQueueSummary)
-  }
-
-  async function loadAnalysisWorker() {
-    const response = await fetch(`${API_BASE}/analysis-queue/worker`)
-    if (!response.ok) throw new Error(`分析后台状态请求失败：${response.status}`)
-    setAnalysisWorker((await response.json()) as AnalysisWorkerStatus)
-  }
-
-  async function loadTodos() {
-    const params = new URLSearchParams({ limit: '500' })
-    if (projectFilter) params.set('project', projectFilter)
-    if (platformFilter) params.set('platform', platformFilter)
-    if (assetQuery.trim()) params.set('q', assetQuery.trim())
-    const response = await fetch(`${API_BASE}/todos?${params}`)
-    if (!response.ok) throw new Error(`待办请求失败：${response.status}`)
-    setTodos((await response.json()) as TodoItem[])
-  }
-
-  async function loadKnowledge() {
-    const params = new URLSearchParams({ limit: '500' })
-    if (projectFilter) params.set('project', projectFilter)
-    if (platformFilter) params.set('platform', platformFilter)
-    if (tagFilter) params.set('tag', tagFilter)
-    if (assetQuery.trim()) params.set('q', assetQuery.trim())
-    const response = await fetch(`${API_BASE}/knowledge?${params}`)
-    if (!response.ok) throw new Error(`知识沉淀请求失败：${response.status}`)
-    setKnowledge((await response.json()) as KnowledgeItem[])
   }
 
   async function loadTimeline(nextGrain = timelineGrain) {
@@ -842,81 +650,10 @@ function App() {
     setSearchResults((await response.json()) as EnhancedSearchResult[])
   }
 
-  async function loadEmbeddingStatus() {
-    const response = await fetch(`${API_BASE}/semantic/index`)
-    if (!response.ok) throw new Error(`语义索引状态请求失败：${response.status}`)
-    setEmbeddingStatus((await response.json()) as EmbeddingIndexStatus)
-  }
-
   async function loadDebugSnapshot() {
     const response = await fetch(`${API_BASE}/debug/logs?limit=30`)
     if (!response.ok) throw new Error(`调试信息请求失败：${response.status}`)
     setDebugSnapshot((await response.json()) as DebugSnapshot)
-  }
-
-  async function rebuildSemanticIndex(force = false) {
-    setRebuildingIndex(true)
-    setError(null)
-    try {
-      const response = await fetch(`${API_BASE}/semantic/index/rebuild?${new URLSearchParams({ force: String(force), limit: '5000' })}`, {
-        method: 'POST',
-      })
-      const data = await response.json().catch(() => null)
-      if (!response.ok) throw new Error(data?.detail ?? `语义索引重建失败：${response.status}`)
-      setEmbeddingStatus(data as EmbeddingIndexStatus)
-      await loadDebugSnapshot()
-      if (semanticQuery.trim()) await runSemanticSearch()
-      if (selectedId) await loadSimilarConversations(selectedId)
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '语义索引重建失败')
-    } finally {
-      setRebuildingIndex(false)
-    }
-  }
-
-  async function runSemanticSearch() {
-    const needle = semanticQuery.trim()
-    if (!needle) {
-      setSemanticResults([])
-      return
-    }
-    const params = new URLSearchParams({ q: needle, limit: '100' })
-    if (platformFilter) params.set('platform', platformFilter)
-    if (tagFilter) params.set('tag', tagFilter)
-    if (projectFilter) params.set('project', projectFilter)
-    const response = await fetch(`${API_BASE}/semantic/search?${params}`)
-    if (!response.ok) {
-      setError(`语义搜索失败：${response.status}`)
-      return
-    }
-    setSemanticResults((await response.json()) as SemanticSearchResult[])
-  }
-
-  async function loadSimilarConversations(conversationId: number) {
-    const response = await fetch(`${API_BASE}/semantic/similar/${conversationId}?limit=8`)
-    if (!response.ok) {
-      setSimilarConversations([])
-      return
-    }
-    setSimilarConversations((await response.json()) as SemanticSearchResult[])
-  }
-
-  async function loadPrompts() {
-    const response = await fetch(`${API_BASE}/prompts`)
-    if (!response.ok) throw new Error(`Prompt 请求失败：${response.status}`)
-    setPrompts((await response.json()) as PromptVersion[])
-  }
-
-  async function loadLLMSettings() {
-    const response = await fetch(`${API_BASE}/settings/llm`)
-    if (!response.ok) throw new Error(`LLM 设置请求失败：${response.status}`)
-    setLlm((await response.json()) as LLMSettings)
-  }
-
-  async function loadEmbeddingSettings() {
-    const response = await fetch(`${API_BASE}/settings/embedding`)
-    if (!response.ok) throw new Error(`Embedding 设置请求失败：${response.status}`)
-    setEmbedding((await response.json()) as EmbeddingSettings)
   }
 
   useEffect(() => {
@@ -929,46 +666,23 @@ function App() {
       void loadConversations().catch((cause) => setError(cause instanceof Error ? cause.message : '对话列表请求失败'))
     }, 180)
     return () => window.clearTimeout(timer)
-  }, [platformFilter, tagFilter, projectFilter, statusFilter, query, sort])
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void Promise.all([loadTodos(), loadKnowledge()]).catch((cause) =>
-        setError(cause instanceof Error ? cause.message : '资产列表请求失败'),
-      )
-    }, 180)
-    return () => window.clearTimeout(timer)
-  }, [platformFilter, tagFilter, projectFilter, assetQuery])
+  }, [platformFilter, tagFilter, projectFilter, query, sort])
 
   useEffect(() => {
     void loadTimeline(timelineGrain).catch((cause) => setError(cause instanceof Error ? cause.message : '时间线请求失败'))
   }, [timelineGrain])
 
   useEffect(() => {
-    if (!enhancedQuery.trim() && !semanticQuery.trim()) return
+    if (!enhancedQuery.trim()) return
     const timer = window.setTimeout(() => {
-      void Promise.all([
-        enhancedQuery.trim() ? runEnhancedSearch() : Promise.resolve(),
-        semanticQuery.trim() ? runSemanticSearch() : Promise.resolve(),
-      ]).catch((cause) => setError(cause instanceof Error ? cause.message : '搜索失败'))
+      void runEnhancedSearch().catch((cause) => setError(cause instanceof Error ? cause.message : '搜索失败'))
     }, 180)
     return () => window.clearTimeout(timer)
   }, [platformFilter, tagFilter, projectFilter])
 
   useEffect(() => {
-    if (!analysisWorker?.running) return
-    const timer = window.setInterval(() => {
-      void Promise.all([loadAnalysisWorker(), loadAnalysisQueue(), loadJobs()]).catch((cause) =>
-        setError(cause instanceof Error ? cause.message : '分析后台状态刷新失败'),
-      )
-    }, 3000)
-    return () => window.clearInterval(timer)
-  }, [analysisWorker?.running])
-
-  useEffect(() => {
     if (!selectedId) {
       setDetail(null)
-      setSimilarConversations([])
       return
     }
     const conversationId = selectedId
@@ -979,10 +693,7 @@ function App() {
         const response = await fetch(`${API_BASE}/conversations/${conversationId}`)
         if (!response.ok) throw new Error(`详情请求失败：${response.status}`)
         const data = (await response.json()) as ConversationDetail
-        if (!cancelled) {
-          setDetail(data)
-          void loadSimilarConversations(conversationId)
-        }
+        if (!cancelled) setDetail(data)
       } catch (cause) {
         if (!cancelled) setError(cause instanceof Error ? cause.message : '详情请求失败')
       } finally {
@@ -1007,7 +718,7 @@ function App() {
       if (!response.ok) throw new Error(data.error_message ?? `导入失败：${response.status}`)
       setTask(data)
       await refreshAll()
-      setView('dashboard')
+      setView('conversations')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '导入失败')
     } finally {
@@ -1025,29 +736,12 @@ function App() {
       if (!response.ok) throw new Error(data.error_message ?? `扫描失败：${response.status}`)
       setTask(data)
       await refreshAll()
-      setView('dashboard')
+      setView('conversations')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '扫描失败')
     } finally {
       setImportingKind(null)
     }
-  }
-
-  async function createProject() {
-    const name = newProjectName.trim()
-    if (!name) return
-    const response = await fetch(`${API_BASE}/projects`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, summary: newProjectSummary }),
-    })
-    if (!response.ok) {
-      setError(`项目创建失败：${response.status}`)
-      return
-    }
-    setNewProjectName('')
-    setNewProjectSummary('')
-    await loadProjects()
   }
 
   async function assignProject(conversationId: number, project: string) {
@@ -1079,209 +773,6 @@ function App() {
     }
     setDetail((await response.json()) as ConversationDetail)
     await Promise.all([loadConversations(), loadTags(), loadProjects()])
-  }
-
-  async function saveAnalysisEdits(conversationId: number, payload: { summary: string; todo_items: string[] }) {
-    const response = await fetch(`${API_BASE}/analysis/${conversationId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    })
-    if (!response.ok) {
-      setError(`分析修正保存失败：${response.status}`)
-      return
-    }
-    const analysis = (await response.json()) as ConversationAnalysis
-    setDetail((current) => (current && current.id === conversationId ? { ...current, analysis, summary: analysis.summary || current.summary } : current))
-    await Promise.all([loadConversations(), loadTodos(), loadKnowledge(), loadTimeline(timelineGrain)])
-  }
-
-  async function updateTodoItem(todoId: string, payload: { content?: string; status?: string }) {
-    const response = await fetch(`${API_BASE}/todos/${encodeURIComponent(todoId)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    })
-    if (!response.ok) {
-      setError(`待办更新失败：${response.status}`)
-      return
-    }
-    await Promise.all([loadTodos(), loadTimeline(timelineGrain)])
-  }
-
-  async function enqueueVisible() {
-    const ids = conversations.map((item) => item.id)
-    if (!ids.length) return
-    const response = await fetch(`${API_BASE}/analysis/enqueue`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ conversation_ids: ids }),
-    })
-    if (!response.ok) {
-      setError(`加入分析队列失败：${response.status}`)
-      return
-    }
-    await Promise.all([loadConversations(), loadJobs(), loadAnalysisQueue()])
-    setView('analysis')
-  }
-
-  async function runAnalysisJob(jobId: number) {
-    setRunningJobId(jobId)
-    setError(null)
-    try {
-      const response = await fetch(`${API_BASE}/analysis/jobs/${jobId}/run`, { method: 'POST' })
-      const data = await response.json().catch(() => null)
-      if (!response.ok) throw new Error(data?.detail ?? `分析执行失败：${response.status}`)
-      await Promise.all([
-        loadJobs(),
-        loadAnalysisQueue(),
-        loadConversations(),
-        loadTags(),
-        loadProjects(),
-        loadDashboard(),
-        loadTodos(),
-        loadKnowledge(),
-        loadTimeline(),
-        loadDebugSnapshot(),
-      ])
-      if (selectedId) {
-        const detailResponse = await fetch(`${API_BASE}/conversations/${selectedId}`)
-        if (detailResponse.ok) setDetail((await detailResponse.json()) as ConversationDetail)
-      }
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '分析执行失败')
-      await Promise.all([loadJobs(), loadAnalysisQueue(), loadDebugSnapshot()]).catch(() => undefined)
-    } finally {
-      setRunningJobId(null)
-    }
-  }
-
-  async function runAnalysisBatch(limit: number) {
-    setRunningBatch(true)
-    setError(null)
-    try {
-      const response = await fetch(`${API_BASE}/analysis-queue/run`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ limit }),
-      })
-      const data = await response.json().catch(() => null)
-      if (!response.ok) throw new Error(data?.detail ?? `批量分析失败：${response.status}`)
-      await Promise.all([
-        loadJobs(),
-        loadAnalysisQueue(),
-        loadConversations(),
-        loadTags(),
-        loadProjects(),
-        loadDashboard(),
-        loadTodos(),
-        loadKnowledge(),
-        loadTimeline(),
-        loadDebugSnapshot(),
-      ])
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '批量分析失败')
-      await Promise.all([loadJobs(), loadAnalysisQueue(), loadDebugSnapshot()]).catch(() => undefined)
-    } finally {
-      setRunningBatch(false)
-    }
-  }
-
-  async function controlAnalysisQueue(action: string) {
-    setQueueAction(action)
-    setError(null)
-    try {
-      const response = await fetch(`${API_BASE}/analysis-queue/control`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action }),
-      })
-      const data = await response.json().catch(() => null)
-      if (!response.ok) throw new Error(data?.detail ?? `队列操作失败：${response.status}`)
-      setAnalysisQueue(data.queue as AnalysisQueueSummary)
-      await Promise.all([loadJobs(), loadConversations(), loadDebugSnapshot()])
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '队列操作失败')
-    } finally {
-      setQueueAction(null)
-    }
-  }
-
-  async function controlAnalysisWorker(action: 'start' | 'stop', payload: { batch_size?: number; interval_seconds?: number } = {}) {
-    setWorkerAction(action)
-    setError(null)
-    try {
-      const response = await fetch(`${API_BASE}/analysis-queue/worker/${action}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: action === 'start' ? JSON.stringify(payload) : undefined,
-      })
-      const data = await response.json().catch(() => null)
-      if (!response.ok) throw new Error(data?.detail ?? `后台分析${action === 'start' ? '启动' : '停止'}失败：${response.status}`)
-      setAnalysisWorker(data as AnalysisWorkerStatus)
-      setAnalysisQueue((data as AnalysisWorkerStatus).queue)
-      await Promise.all([loadJobs(), loadDebugSnapshot()])
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '后台分析控制失败')
-    } finally {
-      setWorkerAction(null)
-    }
-  }
-
-  async function saveLLMSettings(value: Partial<LLMSettings>) {
-    setError(null)
-    setNotice(null)
-    const response = await fetch(`${API_BASE}/settings/llm`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(value),
-    })
-    const data = await response.json().catch(() => null)
-    if (!response.ok) {
-      setError(data?.detail ?? `LLM 设置保存失败：${response.status}`)
-      return
-    }
-    setLlm(data as LLMSettings)
-    showNotice('LLM 设置已保存。')
-  }
-
-  async function saveEmbeddingSettings(value: Partial<EmbeddingSettings>) {
-    setError(null)
-    setNotice(null)
-    const response = await fetch(`${API_BASE}/settings/embedding`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(value),
-    })
-    const data = await response.json().catch(() => null)
-    if (!response.ok) {
-      setError(data?.detail ?? `Embedding 设置保存失败：${response.status}`)
-      return
-    }
-    setEmbedding(data as EmbeddingSettings)
-    await Promise.all([loadEmbeddingStatus(), loadAppSettings()])
-    showNotice('Embedding 设置已保存。')
-  }
-
-  async function validateConfig(kind: 'llm' | 'embedding') {
-    setValidatingConfig(kind)
-    setError(null)
-    setNotice(null)
-    try {
-      const response = await fetch(`${API_BASE}/settings/${kind}/validate`, { method: 'POST' })
-      const data = (await response.json().catch(() => null)) as ConfigValidationResponse | { detail?: string } | null
-      if (!response.ok) throw new Error(data && 'detail' in data ? data.detail : `配置校验失败：${response.status}`)
-      const result = data as ConfigValidationResponse
-      if (!result.ok) {
-        setError(result.message)
-        return
-      }
-      showNotice(`${kind === 'llm' ? 'LLM' : 'Embedding'} 配置完整：${result.provider}${result.model ? ` / ${result.model}` : ''}`)
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '配置校验失败')
-    } finally {
-      setValidatingConfig(null)
-    }
   }
 
   async function generateReport(reportType: 'daily' | 'weekly' | 'monthly') {
@@ -1344,23 +835,6 @@ function App() {
     }
   }
 
-  async function exportProjectMarkdown(project: string) {
-    setError(null)
-    setNotice(null)
-    try {
-      const response = await fetch(`${API_BASE}/exports/projects/${encodeURIComponent(project)}/markdown`)
-      if (!response.ok) {
-        const data = await response.json().catch(() => null)
-        throw new Error(data?.detail ?? `项目复盘导出失败：${response.status}`)
-      }
-      const blob = await response.blob()
-      downloadBlob(blob, `project-${safeFilename(project)}.md`)
-      showNotice(`已导出「${project}」项目复盘。`)
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '项目复盘导出失败')
-    }
-  }
-
   function openPlatform(platform: string) {
     setPlatformFilter(platform)
     setView('conversations')
@@ -1376,37 +850,12 @@ function App() {
     setView('conversations')
   }
 
-  const navGroups: { label: string; items: { key: ViewMode; label: string; icon: ReactNode }[] }[] = [
-    {
-      label: '概览',
-      items: [{ key: 'dashboard', label: '数据看板', icon: <IconChart /> }],
-    },
-    {
-      label: '资产',
-      items: [
-        { key: 'conversations', label: '对话管理', icon: <IconChat /> },
-        { key: 'tags', label: '标签视角', icon: <IconTag /> },
-        { key: 'projects', label: '项目管理', icon: <IconFolder /> },
-        { key: 'todos', label: '待办事项', icon: <IconCheck /> },
-        { key: 'knowledge', label: '知识沉淀', icon: <IconBook /> },
-      ],
-    },
-    {
-      label: '洞察',
-      items: [
-        { key: 'analysis', label: '分析队列', icon: <IconSpark /> },
-        { key: 'timeline', label: '时间线', icon: <IconClock /> },
-        { key: 'reports', label: '复盘报告', icon: <IconDoc /> },
-        { key: 'search', label: '增强搜索', icon: <IconSearch /> },
-      ],
-    },
-    {
-      label: '系统',
-      items: [
-        { key: 'import', label: '导入数据', icon: <IconImport /> },
-        { key: 'settings', label: '设置备份', icon: <IconSettings /> },
-      ],
-    },
+  const navItems: { key: ViewMode; label: string; icon: ReactNode }[] = [
+    { key: 'search', label: '搜索', icon: <IconSearch /> },
+    { key: 'conversations', label: '对话库', icon: <IconChat /> },
+    { key: 'review', label: '回顾', icon: <IconChart /> },
+    { key: 'import', label: '导入与备份', icon: <IconImport /> },
+    { key: 'settings', label: '设置', icon: <IconSettings /> },
   ]
 
   return (
@@ -1418,7 +867,7 @@ function App() {
           </div>
           <div className="brand-copy">
             <p className="eyebrow">Local Memory</p>
-            <h1>AI 对话复盘</h1>
+            <h1>AI 对话记忆</h1>
           </div>
         </div>
         <div className={`health health-${health}`}>
@@ -1426,24 +875,19 @@ function App() {
           {health === 'checking' ? '检查后端' : health === 'ok' ? '后端已连接' : '后端离线'}
         </div>
         <div className="nav-scroll">
-          {navGroups.map((group) => (
-            <div className="nav-group" key={group.label}>
-              <div className="nav-group-label">{group.label}</div>
-              <nav className="nav-tabs">
-                {group.items.map((item) => (
-                  <button
-                    className={view === item.key ? 'active' : ''}
-                    key={item.key}
-                    type="button"
-                    onClick={() => setView(item.key)}
-                  >
-                    {item.icon}
-                    <span>{item.label}</span>
-                  </button>
-                ))}
-              </nav>
-            </div>
-          ))}
+          <nav className="nav-tabs">
+            {navItems.map((item) => (
+              <button
+                className={view === item.key ? 'active' : ''}
+                key={item.key}
+                type="button"
+                onClick={() => setView(item.key)}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </nav>
         </div>
         <div className="nav-footer">
           <button className="secondary" type="button" disabled={loading} onClick={() => void refreshAll()}>
@@ -1469,18 +913,27 @@ function App() {
       </aside>
 
       <section className="content">
-        {view === 'dashboard' && dashboard && (
-          <DashboardView
+        {view === 'review' && (
+          <ReviewView
+            tab={reviewTab}
+            onTab={setReviewTab}
             dashboard={dashboard}
-            trend={dashboard[`trend_${trendMode}`]}
+            trend={trend}
             trendMax={trendMax}
             trendMode={trendMode}
             onTrendMode={setTrendMode}
             onPlatform={openPlatform}
-            tags={tags.slice(0, 10)}
+            tags={tags}
+            projects={projects}
             onTag={openTag}
-            projects={projects.slice(0, 6)}
             onProject={openProject}
+            timeline={timeline}
+            timelineGrain={timelineGrain}
+            onTimelineGrain={setTimelineGrain}
+            reports={reports}
+            generatingReport={generatingReport}
+            onGenerate={(reportType) => void generateReport(reportType)}
+            onSelect={setSelectedId}
           />
         )}
 
@@ -1497,117 +950,23 @@ function App() {
             platformFilter={platformFilter}
             tagFilter={tagFilter}
             projectFilter={projectFilter}
-            statusFilter={statusFilter}
             sort={sort}
             selectedId={selectedId}
             onQuery={setQuery}
             onPlatform={setPlatformFilter}
             onTag={setTagFilter}
             onProject={setProjectFilter}
-            onStatus={setStatusFilter}
             onSort={setSort}
             onSelect={setSelectedId}
             onTagOpen={openTag}
-            onQueue={() => void enqueueVisible()}
             onLoadMore={() => void loadMoreConversations()}
-          />
-        )}
-
-        {view === 'tags' && <TagsView tags={tags} onTag={openTag} />}
-
-        {view === 'projects' && (
-          <ProjectsView
-            projects={projects}
-            newProjectName={newProjectName}
-            newProjectSummary={newProjectSummary}
-            onName={setNewProjectName}
-            onSummary={setNewProjectSummary}
-            onCreate={() => void createProject()}
-            onProject={openProject}
-            onExportProject={(project) => void exportProjectMarkdown(project)}
-          />
-        )}
-
-        {view === 'analysis' && (
-          <AnalysisView
-            jobs={jobs}
-            queue={analysisQueue}
-            worker={analysisWorker}
-            prompts={prompts}
-            llm={llm}
-            visibleCount={conversations.length}
-            runningJobId={runningJobId}
-            runningBatch={runningBatch}
-            queueAction={queueAction}
-            workerAction={workerAction}
-            onQueue={() => void enqueueVisible()}
-            onRun={(jobId) => void runAnalysisJob(jobId)}
-            onRunBatch={(limit) => void runAnalysisBatch(limit)}
-            onQueueAction={(action) => void controlAnalysisQueue(action)}
-            onWorkerAction={(action, payload) => void controlAnalysisWorker(action, payload)}
-            onSaveLLM={(value) => void saveLLMSettings(value)}
-          />
-        )}
-
-        {view === 'todos' && (
-          <TodosView
-            todos={todos}
-            platformNames={platformNames}
-            projects={projects}
-            assetQuery={assetQuery}
-            platformFilter={platformFilter}
-            projectFilter={projectFilter}
-            onQuery={setAssetQuery}
-            onPlatform={setPlatformFilter}
-            onProject={setProjectFilter}
-            onSelect={setSelectedId}
-            onUpdateTodo={(todoId, payload) => void updateTodoItem(todoId, payload)}
-          />
-        )}
-
-        {view === 'knowledge' && (
-          <KnowledgeView
-            knowledge={knowledge}
-            tags={tags}
-            projects={projects}
-            assetQuery={assetQuery}
-            tagFilter={tagFilter}
-            projectFilter={projectFilter}
-            onQuery={setAssetQuery}
-            onTag={setTagFilter}
-            onProject={setProjectFilter}
-            onSelect={setSelectedId}
-          />
-        )}
-
-        {view === 'timeline' && (
-          <TimelineView
-            timeline={timeline}
-            grain={timelineGrain}
-            onGrain={setTimelineGrain}
-            onSelect={setSelectedId}
-            onProject={openProject}
-            onTag={openTag}
-          />
-        )}
-
-        {view === 'reports' && (
-          <ReportsView
-            reports={reports}
-            generatingReport={generatingReport}
-            onGenerate={(reportType) => void generateReport(reportType)}
-            onSelectConversation={setSelectedId}
           />
         )}
 
         {view === 'search' && (
           <EnhancedSearchView
             results={searchResults}
-            semanticResults={semanticResults}
-            embeddingStatus={embeddingStatus}
             enhancedQuery={enhancedQuery}
-            semanticQuery={semanticQuery}
-            rebuildingIndex={rebuildingIndex}
             platformNames={platformNames}
             tags={tags}
             projects={projects}
@@ -1615,13 +974,10 @@ function App() {
             tagFilter={tagFilter}
             projectFilter={projectFilter}
             onQuery={setEnhancedQuery}
-            onSemanticQuery={setSemanticQuery}
             onPlatform={setPlatformFilter}
             onTag={setTagFilter}
             onProject={setProjectFilter}
             onSearch={() => void runEnhancedSearch()}
-            onSemanticSearch={() => void runSemanticSearch()}
-            onRebuildIndex={(force) => void rebuildSemanticIndex(force)}
             onSelect={setSelectedId}
           />
         )}
@@ -1629,32 +985,21 @@ function App() {
         {view === 'settings' && (
           <SettingsView
             appSettings={appSettings}
-            backupInfo={backupInfo}
             dataQuality={dataQuality}
             tagRules={tagRules}
             projectRules={projectRules}
             ruleApplyResult={ruleApplyResult}
             debugSnapshot={debugSnapshot}
-            llm={llm}
-            embedding={embedding}
-            restoringBackup={restoringBackup}
             repairingDataQuality={repairingDataQuality}
             savingRules={savingRules}
             applyingRules={applyingRules}
             savingPreferences={savingPreferences}
-            exportingBackup={exportingBackup}
-            validatingConfig={validatingConfig}
             onRefreshDebug={() => void loadDebugSnapshot()}
             onRefreshDataQuality={() => void loadDataQuality()}
             onRepairMojibake={(dryRun) => void repairMojibake(dryRun)}
             onSaveRules={(nextTagRules, nextProjectRules) => void saveRules(nextTagRules, nextProjectRules)}
             onApplyRules={(overwriteTags, overwriteProject) => void applyRules(overwriteTags, overwriteProject)}
             onSavePreferences={(value) => void saveAppPreferences(value)}
-            onExportBackup={() => void exportBackup()}
-            onValidateConfig={(kind) => void validateConfig(kind)}
-            onSaveLLM={(value) => void saveLLMSettings(value)}
-            onSaveEmbedding={(value) => void saveEmbeddingSettings(value)}
-            onRestore={(file) => void restoreBackup(file)}
           />
         )}
 
@@ -1663,9 +1008,15 @@ function App() {
             activeProvider={activeProvider}
             importingKind={importingKind}
             health={health}
+            appSettings={appSettings}
+            backupInfo={backupInfo}
+            restoringBackup={restoringBackup}
+            exportingBackup={exportingBackup}
             onActive={setActiveProvider}
             onUpload={uploadExport}
             onScan={scanLocalLogs}
+            onExportBackup={() => void exportBackup()}
+            onRestore={(file) => void restoreBackup(file)}
           />
         )}
       </section>
@@ -1681,15 +1032,102 @@ function App() {
           loading={loadingDetail}
           query={query}
           projects={projects}
-          similarConversations={similarConversations}
           onClose={() => setSelectedId(null)}
           onAssignProject={(conversationId, project) => void assignProject(conversationId, project)}
           onSaveConversation={(conversationId, payload) => void saveConversationEdits(conversationId, payload)}
-          onSaveAnalysis={(conversationId, payload) => void saveAnalysisEdits(conversationId, payload)}
-          onSelectSimilar={setSelectedId}
         />
       </aside>
     </main>
+  )
+}
+
+// 回顾：概览 / 时间线 / 报告三个子页签，复用原有的 Dashboard / Timeline / Reports 组件。
+function ReviewView({
+  tab,
+  onTab,
+  dashboard,
+  trend,
+  trendMax,
+  trendMode,
+  onTrendMode,
+  onPlatform,
+  tags,
+  projects,
+  onTag,
+  onProject,
+  timeline,
+  timelineGrain,
+  onTimelineGrain,
+  reports,
+  generatingReport,
+  onGenerate,
+  onSelect,
+}: {
+  tab: ReviewTab
+  onTab: (tab: ReviewTab) => void
+  dashboard: DashboardResponse | null
+  trend: TimeTrendPoint[]
+  trendMax: number
+  trendMode: '7d' | '30d' | '12m'
+  onTrendMode: (mode: '7d' | '30d' | '12m') => void
+  onPlatform: (platform: string) => void
+  tags: TagStat[]
+  projects: ProjectSummary[]
+  onTag: (tag: string) => void
+  onProject: (project: string) => void
+  timeline: TimelineItem[]
+  timelineGrain: 'day' | 'week' | 'month'
+  onTimelineGrain: (value: 'day' | 'week' | 'month') => void
+  reports: ReviewReport[]
+  generatingReport: 'daily' | 'weekly' | 'monthly' | null
+  onGenerate: (reportType: 'daily' | 'weekly' | 'monthly') => void
+  onSelect: (id: number) => void
+}) {
+  const tabs: { key: ReviewTab; label: string }[] = [
+    { key: 'overview', label: '概览' },
+    { key: 'timeline', label: '时间线' },
+    { key: 'reports', label: '报告' },
+  ]
+  return (
+    <section className="review-view">
+      <div className="segmented review-tabs">
+        {tabs.map((item) => (
+          <button className={tab === item.key ? 'active' : ''} key={item.key} type="button" onClick={() => onTab(item.key)}>
+            {item.label}
+          </button>
+        ))}
+      </div>
+      {tab === 'overview' &&
+        (dashboard ? (
+          <DashboardView
+            dashboard={dashboard}
+            trend={trend}
+            trendMax={trendMax}
+            trendMode={trendMode}
+            onTrendMode={onTrendMode}
+            onPlatform={onPlatform}
+            tags={tags.slice(0, 10)}
+            onTag={onTag}
+            projects={projects.slice(0, 6)}
+            onProject={onProject}
+          />
+        ) : (
+          <EmptyState title="还没有统计数据" body="先在「导入与备份」里导入一次对话，这里会显示平台分布和活跃趋势。" />
+        ))}
+      {tab === 'timeline' && (
+        <TimelineView
+          timeline={timeline}
+          grain={timelineGrain}
+          onGrain={onTimelineGrain}
+          onSelect={onSelect}
+          onProject={onProject}
+          onTag={onTag}
+        />
+      )}
+      {tab === 'reports' && (
+        <ReportsView reports={reports} generatingReport={generatingReport} onGenerate={onGenerate} onSelectConversation={onSelect} />
+      )}
+    </section>
   )
 }
 
@@ -1840,18 +1278,15 @@ function ConversationWorkspace({
   platformFilter,
   tagFilter,
   projectFilter,
-  statusFilter,
   sort,
   selectedId,
   onQuery,
   onPlatform,
   onTag,
   onProject,
-  onStatus,
   onSort,
   onSelect,
   onTagOpen,
-  onQueue,
   onLoadMore,
 }: {
   conversations: ConversationListItem[]
@@ -1865,18 +1300,15 @@ function ConversationWorkspace({
   platformFilter: string
   tagFilter: string
   projectFilter: string
-  statusFilter: string
   sort: string
   selectedId: number | null
   onQuery: (value: string) => void
   onPlatform: (value: string) => void
   onTag: (value: string) => void
   onProject: (value: string) => void
-  onStatus: (value: string) => void
   onSort: (value: string) => void
   onSelect: (id: number) => void
   onTagOpen: (tag: string) => void
-  onQueue: () => void
   onLoadMore: () => void
 }) {
   return (
@@ -1884,11 +1316,8 @@ function ConversationWorkspace({
       <header className="page-header">
         <div>
           <p className="eyebrow">统一对话模型</p>
-          <h2>对话列表</h2>
+          <h2>对话库</h2>
         </div>
-        <button className="primary" type="button" disabled={!conversations.length} onClick={onQueue}>
-          将已加载项加入队列
-        </button>
       </header>
       <div className="filters">
         <input value={query} onChange={(event) => onQuery(event.target.value)} placeholder="搜索标题、内容、标签、项目、摘要" />
@@ -1915,13 +1344,6 @@ function ConversationWorkspace({
               {project.name}
             </option>
           ))}
-        </select>
-        <select value={statusFilter} onChange={(event) => onStatus(event.target.value)}>
-          <option value="">全部分析状态</option>
-          <option value="pending">pending</option>
-          <option value="analyzing">analyzing</option>
-          <option value="completed">completed</option>
-          <option value="failed">failed</option>
         </select>
         <select value={sort} onChange={(event) => onSort(event.target.value)}>
           <option value="activity_desc">最近活动</option>
@@ -1967,7 +1389,7 @@ function ConversationList({
   onTag: (tag: string) => void
   onLoadMore: () => void
 }) {
-  if (!conversations.length) return <EmptyState title="没有匹配对话" body="换一个关键词，或者清空平台、标签、项目和分析状态筛选。" />
+  if (!conversations.length) return <EmptyState title="没有匹配对话" body="换一个关键词，或者清空平台、标签和项目筛选。" />
   return (
     <>
       <div className="list-toolbar">
@@ -1982,7 +1404,6 @@ function ConversationList({
         {conversations.map((item) => (
           <article className={`conversation-card ${item.id === selectedId ? 'selected' : ''}`} key={item.id}>
             <button type="button" className="card-main" onClick={() => onSelect(item.id)}>
-              <span className={`status-pill status-${item.analysis_status}`}>{item.analysis_status}</span>
               <h3>{highlight(item.title, query)}</h3>
               <p>{highlight(item.summary || item.original_title || '暂无摘要，打开详情查看完整原始消息。', query)}</p>
             </button>
@@ -2003,278 +1424,6 @@ function ConversationList({
         ))}
       </div>
     </>
-  )
-}
-
-function TagsView({ tags, onTag }: { tags: TagStat[]; onTag: (tag: string) => void }) {
-  const max = Math.max(1, ...tags.map((tag) => tag.conversation_count))
-  return (
-    <section className="page-grid">
-      <header className="page-header">
-        <div>
-          <p className="eyebrow">标签统计</p>
-          <h2>最近主要关注什么</h2>
-        </div>
-      </header>
-      {tags.length ? (
-        <div className="tag-table">
-          {tags.map((tag) => (
-            <button type="button" key={tag.tag} onClick={() => onTag(tag.tag)}>
-              <strong>{tag.tag}</strong>
-              <div>
-                <i style={{ inlineSize: `${Math.max(4, (tag.conversation_count / max) * 100)}%` }} />
-              </div>
-              <span>{tag.conversation_count} 场</span>
-              <small>最近 {formatDate(tag.last_seen_at)}</small>
-            </button>
-          ))}
-        </div>
-      ) : (
-        <EmptyState title="还没有标签统计" body="导入对话后会先按本地规则生成标签；也可以在设置页调整标签规则。" />
-      )}
-    </section>
-  )
-}
-
-function ProjectsView({
-  projects,
-  newProjectName,
-  newProjectSummary,
-  onName,
-  onSummary,
-  onCreate,
-  onProject,
-  onExportProject,
-}: {
-  projects: ProjectSummary[]
-  newProjectName: string
-  newProjectSummary: string
-  onName: (value: string) => void
-  onSummary: (value: string) => void
-  onCreate: () => void
-  onProject: (project: string) => void
-  onExportProject: (project: string) => void
-}) {
-  return (
-    <section className="page-grid">
-      <header className="page-header">
-        <div>
-          <p className="eyebrow">项目归属</p>
-          <h2>项目管理</h2>
-        </div>
-      </header>
-      <div className="project-create">
-        <input value={newProjectName} onChange={(event) => onName(event.target.value)} placeholder="项目名称" />
-        <input value={newProjectSummary} onChange={(event) => onSummary(event.target.value)} placeholder="项目摘要，可留空" />
-        <button className="primary" type="button" onClick={onCreate}>
-          创建或更新
-        </button>
-      </div>
-      {projects.length ? (
-        <div className="project-grid">
-          {projects.map((project) => (
-            <article className="project-card" key={project.name}>
-              <button type="button" className="card-main" onClick={() => onProject(project.name)}>
-                <span className="status-pill">{project.status}</span>
-                <h3>{project.name}</h3>
-                <p>{project.summary || '暂无项目摘要。后续 AI 分析会补充项目关键摘要、待办和决策。'}</p>
-              </button>
-              <div className="card-meta">
-                <span>{project.conversation_count} 场对话</span>
-                <span>{project.platforms.join(' / ') || '无平台'}</span>
-                <span>最近 {formatDate(project.last_updated_at)}</span>
-              </div>
-              <div className="tags">
-                {project.top_tags.map((tag) => (
-                  <span key={tag}>{tag}</span>
-                ))}
-              </div>
-              <div className="card-actions">
-                <button type="button" className="secondary compact-button" onClick={() => onExportProject(project.name)}>
-                  导出复盘
-                </button>
-              </div>
-            </article>
-          ))}
-        </div>
-      ) : (
-        <EmptyState title="还没有项目" body="先创建项目，或在对话详情里把对话归属到一个项目。" />
-      )}
-    </section>
-  )
-}
-
-function TodosView({
-  todos,
-  platformNames,
-  projects,
-  assetQuery,
-  platformFilter,
-  projectFilter,
-  onQuery,
-  onPlatform,
-  onProject,
-  onSelect,
-  onUpdateTodo,
-}: {
-  todos: TodoItem[]
-  platformNames: string[]
-  projects: ProjectSummary[]
-  assetQuery: string
-  platformFilter: string
-  projectFilter: string
-  onQuery: (value: string) => void
-  onPlatform: (value: string) => void
-  onProject: (value: string) => void
-  onSelect: (id: number) => void
-  onUpdateTodo: (todoId: string, payload: { status?: string; content?: string }) => void
-}) {
-  const counts = countBy(todos.map((item) => item.status))
-  return (
-    <section className="page-grid">
-      <header className="page-header">
-        <div>
-          <p className="eyebrow">行动项</p>
-          <h2>待办事项</h2>
-        </div>
-        <div className="date-summary">
-          <span>open {counts.open ?? 0}</span>
-          <span>doing {counts.doing ?? 0}</span>
-          <span>done {counts.done ?? 0}</span>
-        </div>
-      </header>
-      <div className="filters">
-        <input value={assetQuery} onChange={(event) => onQuery(event.target.value)} placeholder="搜索待办或来源对话" />
-        <select value={platformFilter} onChange={(event) => onPlatform(event.target.value)}>
-          <option value="">全部平台</option>
-          {platformNames.map((platform) => (
-            <option key={platform} value={platform}>
-              {platform}
-            </option>
-          ))}
-        </select>
-        <select value={projectFilter} onChange={(event) => onProject(event.target.value)}>
-          <option value="">全部项目</option>
-          {projects.map((project) => (
-            <option key={project.name} value={project.name}>
-              {project.name}
-            </option>
-          ))}
-        </select>
-      </div>
-      {todos.length ? (
-        <div className="asset-list">
-          {todos.map((item) => (
-            <article className="asset-row" key={item.id}>
-              <button type="button" className="asset-main" onClick={() => onSelect(item.conversation_id)}>
-                <span className={`status-pill status-${item.status}`}>{item.status}</span>
-                <strong>{highlight(item.content, assetQuery)}</strong>
-                <small>{item.platform} / {item.project || '未归档'} / {formatDate(item.created_at)}</small>
-              </button>
-              <button type="button" className="source-link" onClick={() => onSelect(item.conversation_id)}>
-                {item.conversation_title}
-              </button>
-              <select className="todo-status-select" value={item.status} onChange={(event) => onUpdateTodo(item.id, { status: event.target.value })}>
-                <option value="open">open</option>
-                <option value="doing">doing</option>
-                <option value="done">done</option>
-                <option value="ignored">ignored</option>
-              </select>
-              <div className="tags">
-                {item.tags.slice(0, 5).map((tag) => (
-                  <span key={tag}>{tag}</span>
-                ))}
-              </div>
-            </article>
-          ))}
-        </div>
-      ) : (
-        <EmptyState title="还没有待办" body="先在分析队列里完成一批对话分析，todo_items 会汇总到这里。" />
-      )}
-    </section>
-  )
-}
-
-function KnowledgeView({
-  knowledge,
-  tags,
-  projects,
-  assetQuery,
-  tagFilter,
-  projectFilter,
-  onQuery,
-  onTag,
-  onProject,
-  onSelect,
-}: {
-  knowledge: KnowledgeItem[]
-  tags: TagStat[]
-  projects: ProjectSummary[]
-  assetQuery: string
-  tagFilter: string
-  projectFilter: string
-  onQuery: (value: string) => void
-  onTag: (value: string) => void
-  onProject: (value: string) => void
-  onSelect: (id: number) => void
-}) {
-  return (
-    <section className="page-grid">
-      <header className="page-header">
-        <div>
-          <p className="eyebrow">复用资产</p>
-          <h2>知识沉淀</h2>
-        </div>
-        <div className="date-summary">
-          <span>{knowledge.length} 条知识</span>
-        </div>
-      </header>
-      <div className="filters">
-        <input value={assetQuery} onChange={(event) => onQuery(event.target.value)} placeholder="搜索知识或来源对话" />
-        <select value={tagFilter} onChange={(event) => onTag(event.target.value)}>
-          <option value="">全部标签</option>
-          {tags.map((tag) => (
-            <option key={tag.tag} value={tag.tag}>
-              {tag.tag}
-            </option>
-          ))}
-        </select>
-        <select value={projectFilter} onChange={(event) => onProject(event.target.value)}>
-          <option value="">全部项目</option>
-          {projects.map((project) => (
-            <option key={project.name} value={project.name}>
-              {project.name}
-            </option>
-          ))}
-        </select>
-      </div>
-      {knowledge.length ? (
-        <div className="knowledge-grid">
-          {knowledge.map((item) => (
-            <article className="knowledge-card" key={item.id}>
-              <button type="button" className="card-main" onClick={() => onSelect(item.conversation_id)}>
-                <p>{highlight(item.content, assetQuery)}</p>
-              </button>
-              <div className="card-meta">
-                <span>{item.platform}</span>
-                <span>{item.project || '未归档'}</span>
-                <span>{formatDate(item.created_at)}</span>
-              </div>
-              <button type="button" className="source-link" onClick={() => onSelect(item.conversation_id)}>
-                {item.conversation_title}
-              </button>
-              <div className="tags">
-                {item.tags.slice(0, 5).map((tag) => (
-                  <span key={tag}>{tag}</span>
-                ))}
-              </div>
-            </article>
-          ))}
-        </div>
-      ) : (
-        <EmptyState title="还没有知识沉淀" body="完成对话分析后，reusable_knowledge 会在这里形成可搜索资产。" />
-      )}
-    </section>
   )
 }
 
@@ -2356,11 +1505,7 @@ function TimelineView({
 
 function EnhancedSearchView({
   results,
-  semanticResults,
-  embeddingStatus,
   enhancedQuery,
-  semanticQuery,
-  rebuildingIndex,
   platformNames,
   tags,
   projects,
@@ -2368,21 +1513,14 @@ function EnhancedSearchView({
   tagFilter,
   projectFilter,
   onQuery,
-  onSemanticQuery,
   onPlatform,
   onTag,
   onProject,
   onSearch,
-  onSemanticSearch,
-  onRebuildIndex,
   onSelect,
 }: {
   results: EnhancedSearchResult[]
-  semanticResults: SemanticSearchResult[]
-  embeddingStatus: EmbeddingIndexStatus | null
   enhancedQuery: string
-  semanticQuery: string
-  rebuildingIndex: boolean
   platformNames: string[]
   tags: TagStat[]
   projects: ProjectSummary[]
@@ -2390,51 +1528,23 @@ function EnhancedSearchView({
   tagFilter: string
   projectFilter: string
   onQuery: (value: string) => void
-  onSemanticQuery: (value: string) => void
   onPlatform: (value: string) => void
   onTag: (value: string) => void
   onProject: (value: string) => void
   onSearch: () => void
-  onSemanticSearch: () => void
-  onRebuildIndex: (force: boolean) => void
   onSelect: (id: number) => void
 }) {
   return (
     <section className="page-grid">
       <header className="page-header">
         <div>
-          <p className="eyebrow">全文搜索增强</p>
-          <h2>增强搜索</h2>
+          <p className="eyebrow">全文检索</p>
+          <h2>搜索</h2>
         </div>
         <button className="primary" type="button" disabled={!enhancedQuery.trim()} onClick={onSearch}>
           搜索
         </button>
       </header>
-      <div className="semantic-status">
-        <div>
-          <strong>{embeddingStatus?.indexed_conversations ?? 0} / {embeddingStatus?.total_conversations ?? 0}</strong>
-          <span>语义索引</span>
-        </div>
-        <div>
-          <strong>{embeddingStatus?.provider ?? 'local_hashing'}</strong>
-          <span>Provider</span>
-        </div>
-        <div>
-          <strong>{embeddingStatus?.pending_conversations ?? 0}</strong>
-          <span>待索引</span>
-        </div>
-        <div>
-          <strong>{embeddingStatus?.model_name ?? 'local-hashing-v1'}</strong>
-          <span>模型</span>
-        </div>
-        <div>
-          <strong>{formatDate(embeddingStatus?.latest_indexed_at)}</strong>
-          <span>最近索引</span>
-        </div>
-        <button className="secondary" type="button" disabled={rebuildingIndex} onClick={() => onRebuildIndex(false)}>
-          {rebuildingIndex ? '重建中' : '重建索引'}
-        </button>
-      </div>
       <div className="filters">
         <input value={enhancedQuery} onChange={(event) => onQuery(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && onSearch()} placeholder="搜索标题、原文、摘要、标签、项目、待办、知识" />
         <select value={platformFilter} onChange={(event) => onPlatform(event.target.value)}>
@@ -2462,32 +1572,15 @@ function EnhancedSearchView({
           ))}
         </select>
       </div>
-      <div className="filters semantic-query">
-        <input value={semanticQuery} onChange={(event) => onSemanticQuery(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && onSemanticSearch()} placeholder="语义搜索：例如“之前哪里讨论过可追踪分析结果？”" />
-        <button className="primary" type="button" disabled={!semanticQuery.trim()} onClick={onSemanticSearch}>
-          语义搜索
-        </button>
-      </div>
-      <div className="two-column">
-        <Panel title="关键词增强结果">
-          {results.length ? (
-            <SearchResultList results={results} query={enhancedQuery} onSelect={onSelect} />
-          ) : enhancedQuery.trim() ? (
-            <EmptyState title="没有关键词结果" body="换一个关键词，或清空平台、标签和项目筛选后再搜索。" />
-          ) : (
-            <EmptyState title="输入关键词开始搜索" body="会检索标题、原始对话、清洗文本、AI 摘要、标签、项目、待办和知识沉淀。" />
-          )}
-        </Panel>
-        <Panel title="语义搜索结果">
-          {semanticResults.length ? (
-            <SemanticResultList results={semanticResults} query={semanticQuery} onSelect={onSelect} />
-          ) : semanticQuery.trim() ? (
-            <EmptyState title="没有语义结果" body="先确认索引已重建，或换一个更接近原对话内容的自然语言问题。" />
-          ) : (
-            <EmptyState title="输入问题开始语义搜索" body="先重建本地索引，再输入自然语言问题；结果会按本地向量相似度排序。" />
-          )}
-        </Panel>
-      </div>
+      <Panel title="搜索结果">
+        {results.length ? (
+          <SearchResultList results={results} query={enhancedQuery} onSelect={onSelect} />
+        ) : enhancedQuery.trim() ? (
+          <EmptyState title="没有匹配结果" body="换一个关键词，或清空平台、标签和项目筛选后再搜索。" />
+        ) : (
+          <EmptyState title="输入关键词开始搜索" body="会检索标题、原始对话、清洗文本、摘要、标签和项目。" />
+        )}
+      </Panel>
     </section>
   )
 }
@@ -2517,127 +1610,47 @@ function SearchResultList({ results, query, onSelect }: { results: EnhancedSearc
   )
 }
 
-function SemanticResultList({ results, query, onSelect }: { results: SemanticSearchResult[]; query: string; onSelect: (id: number) => void }) {
-  return (
-    <div className="search-results">
-      {results.map((item) => (
-        <article className="search-row" key={`${item.conversation_id}-${item.score}`}>
-          <button type="button" className="asset-main" onClick={() => onSelect(item.conversation_id)}>
-            <div className="job-main">
-              <span className="status-pill">语义 {Math.round(item.score * 100)}%</span>
-              <small>{item.analysis_status}</small>
-            </div>
-            <strong>{item.title}</strong>
-            <p>{highlight(item.snippet, query)}</p>
-            <small>{item.platform} / {item.project || '未归档'} / {formatDate(item.updated_at ?? item.created_at)}</small>
-          </button>
-          <div className="tags">
-            {item.tags.slice(0, 5).map((tag) => (
-              <span key={tag}>{tag}</span>
-            ))}
-          </div>
-        </article>
-      ))}
-    </div>
-  )
-}
-
 function SettingsView({
   appSettings,
-  backupInfo,
   dataQuality,
   tagRules,
   projectRules,
   ruleApplyResult,
   debugSnapshot,
-  llm,
-  embedding,
-  restoringBackup,
   repairingDataQuality,
   savingRules,
   applyingRules,
   savingPreferences,
-  exportingBackup,
-  validatingConfig,
   onRefreshDebug,
   onRefreshDataQuality,
   onRepairMojibake,
   onSaveRules,
   onApplyRules,
   onSavePreferences,
-  onExportBackup,
-  onValidateConfig,
-  onSaveLLM,
-  onSaveEmbedding,
-  onRestore,
 }: {
   appSettings: AppSettings | null
-  backupInfo: BackupInfo | null
   dataQuality: DataQualityReport | null
   tagRules: TagRule[]
   projectRules: ProjectRule[]
   ruleApplyResult: RuleApplyResponse | null
   debugSnapshot: DebugSnapshot | null
-  llm: LLMSettings | null
-  embedding: EmbeddingSettings | null
-  restoringBackup: boolean
   repairingDataQuality: 'preview' | 'apply' | null
   savingRules: boolean
   applyingRules: boolean
   savingPreferences: boolean
-  exportingBackup: boolean
-  validatingConfig: 'llm' | 'embedding' | null
   onRefreshDebug: () => void
   onRefreshDataQuality: () => void
   onRepairMojibake: (dryRun: boolean) => void
   onSaveRules: (tagRules: TagRule[], projectRules: ProjectRule[]) => void
   onApplyRules: (overwriteTags: boolean, overwriteProject: boolean) => void
   onSavePreferences: (value: AppPreferences) => void
-  onExportBackup: () => void
-  onValidateConfig: (kind: 'llm' | 'embedding') => void
-  onSaveLLM: (value: Partial<LLMSettings>) => void
-  onSaveEmbedding: (value: Partial<EmbeddingSettings>) => void
-  onRestore: (file: File) => void
 }) {
-  const [provider, setProvider] = useState('openai_compatible')
-  const [baseUrl, setBaseUrl] = useState('')
-  const [model, setModel] = useState('')
-  const [apiKey, setApiKey] = useState('')
-  const [temperature, setTemperature] = useState(0.2)
-  const [maxOutputTokens, setMaxOutputTokens] = useState(1200)
-  const [timeoutSeconds, setTimeoutSeconds] = useState(60)
-  const [embeddingProvider, setEmbeddingProvider] = useState('local_hashing')
-  const [embeddingBaseUrl, setEmbeddingBaseUrl] = useState('')
-  const [embeddingModel, setEmbeddingModel] = useState('local-hashing-v1')
-  const [embeddingApiKey, setEmbeddingApiKey] = useState('')
-  const [embeddingTimeoutSeconds, setEmbeddingTimeoutSeconds] = useState(60)
-  const [embeddingDimensions, setEmbeddingDimensions] = useState(0)
   const [tagRuleDrafts, setTagRuleDrafts] = useState<TagRule[]>([])
   const [projectRuleDrafts, setProjectRuleDrafts] = useState<ProjectRule[]>([])
   const [overwriteTags, setOverwriteTags] = useState(false)
   const [overwriteProject, setOverwriteProject] = useState(false)
-  const [analysisConcurrency, setAnalysisConcurrency] = useState(1)
   const [privacyLocalFirst, setPrivacyLocalFirst] = useState(true)
   const [backupReminderEnabled, setBackupReminderEnabled] = useState(true)
-
-  useEffect(() => {
-    if (!llm) return
-    setProvider(llm.provider || 'openai_compatible')
-    setBaseUrl(llm.base_url || '')
-    setModel(llm.model || '')
-    setTemperature(llm.temperature ?? 0.2)
-    setMaxOutputTokens(llm.max_output_tokens ?? 1200)
-    setTimeoutSeconds(llm.timeout_seconds ?? 60)
-  }, [llm])
-
-  useEffect(() => {
-    if (!embedding) return
-    setEmbeddingProvider(embedding.provider || 'local_hashing')
-    setEmbeddingBaseUrl(embedding.base_url || '')
-    setEmbeddingModel(embedding.model || 'local-hashing-v1')
-    setEmbeddingTimeoutSeconds(embedding.timeout_seconds ?? 60)
-    setEmbeddingDimensions(embedding.dimensions ?? 0)
-  }, [embedding])
 
   useEffect(() => {
     setTagRuleDrafts(tagRules)
@@ -2649,35 +1662,9 @@ function SettingsView({
 
   useEffect(() => {
     if (!appSettings) return
-    setAnalysisConcurrency(appSettings.analysis_concurrency ?? 1)
     setPrivacyLocalFirst(appSettings.privacy_local_first ?? true)
     setBackupReminderEnabled(appSettings.backup_reminder_enabled ?? true)
   }, [appSettings])
-
-  function save() {
-    onSaveLLM({
-      provider,
-      base_url: baseUrl.trim(),
-      model: model.trim(),
-      api_key: apiKey.trim() || undefined,
-      temperature,
-      max_output_tokens: maxOutputTokens,
-      timeout_seconds: timeoutSeconds,
-    })
-    setApiKey('')
-  }
-
-  function saveEmbedding() {
-    onSaveEmbedding({
-      provider: embeddingProvider,
-      base_url: embeddingBaseUrl.trim(),
-      model: embeddingProvider === 'local_hashing' ? 'local-hashing-v1' : embeddingModel.trim(),
-      api_key: embeddingApiKey.trim() || undefined,
-      timeout_seconds: embeddingTimeoutSeconds,
-      dimensions: embeddingDimensions,
-    })
-    setEmbeddingApiKey('')
-  }
 
   function saveRuleDrafts() {
     const nextTagRules = tagRuleDrafts
@@ -2691,7 +1678,8 @@ function SettingsView({
 
   function savePreferences() {
     onSavePreferences({
-      analysis_concurrency: Math.max(1, Math.min(Number(analysisConcurrency) || 1, 10)),
+      // 分析并发已从界面移除（属于进阶模式），但后端模型必填，这里回传当前值。
+      analysis_concurrency: appSettings?.analysis_concurrency ?? 1,
       privacy_local_first: privacyLocalFirst,
       backup_reminder_enabled: backupReminderEnabled,
     })
@@ -2702,44 +1690,10 @@ function SettingsView({
       <header className="page-header">
         <div>
           <p className="eyebrow">本地配置</p>
-          <h2>设置与备份</h2>
+          <h2>设置</h2>
         </div>
-        <button className="primary" type="button" disabled={exportingBackup} onClick={onExportBackup}>
-          {exportingBackup ? '导出中...' : '导出备份'}
-        </button>
       </header>
       <div className="two-column">
-        <Panel title="数据与备份">
-          <div className="settings-readout">
-            <span>数据库：{appSettings?.database_path ?? backupInfo?.database_path ?? '未知'}</span>
-            <span>状态：{backupInfo?.database_exists ? '已创建' : '未创建'}</span>
-            <span>大小：{formatBytes(backupInfo?.database_size_bytes ?? 0)}</span>
-            <span>最近备份：{backupInfo?.latest_backup_at ? formatDate(backupInfo.latest_backup_at) : '暂无记录'}</span>
-            <span>隐私：{appSettings?.privacy_local_first ? '本地优先' : '未配置'}</span>
-          </div>
-          <label className="upload">
-            <input
-              type="file"
-              accept=".zip,application/zip"
-              disabled={restoringBackup}
-              onChange={(event) => {
-                const file = event.target.files?.[0]
-                if (file) onRestore(file)
-                event.currentTarget.value = ''
-              }}
-            />
-            <span>{restoringBackup ? '恢复中...' : '选择备份 ZIP 恢复'}</span>
-            <small>恢复会用备份里的 conversations.sqlite3 覆盖当前本地数据库。</small>
-          </label>
-          <div className="export-links">
-            <a className="secondary" href={`${API_BASE}/exports/todos/markdown`} target="_blank" rel="noreferrer">
-              导出待办 Markdown
-            </a>
-            <a className="secondary" href={`${API_BASE}/exports/knowledge/markdown`} target="_blank" rel="noreferrer">
-              导出知识 Markdown
-            </a>
-          </div>
-        </Panel>
         <Panel
           title="应用偏好"
           action={
@@ -2749,17 +1703,6 @@ function SettingsView({
           }
         >
           <div className="settings-form">
-            <label>
-              <span>分析并发数量</span>
-              <input
-                value={analysisConcurrency}
-                min="1"
-                max="10"
-                step="1"
-                type="number"
-                onChange={(event) => setAnalysisConcurrency(Number(event.target.value))}
-              />
-            </label>
             <div className="toggle-list">
               <label>
                 <input type="checkbox" checked={privacyLocalFirst} onChange={(event) => setPrivacyLocalFirst(event.target.checked)} />
@@ -2771,7 +1714,7 @@ function SettingsView({
               </label>
             </div>
             <div className="settings-readout">
-              <span>后台分析默认批量：{analysisConcurrency}</span>
+              <span>数据库：{appSettings?.database_path ?? '未知'}</span>
               <span>远程 API：{privacyLocalFirst ? '仅在手动配置模型后使用' : '允许按配置调用'}</span>
               <span>备份提示：{backupReminderEnabled ? '开启' : '关闭'}</span>
             </div>
@@ -2945,138 +1888,6 @@ function SettingsView({
             </section>
           </div>
         </Panel>
-        <Panel title="LLM Provider">
-          <form
-            className="settings-form"
-            onSubmit={(event) => {
-              event.preventDefault()
-              save()
-            }}
-          >
-            <label>
-              <span>Provider</span>
-              <select value={provider} onChange={(event) => setProvider(event.target.value)}>
-                <option value="openai_compatible">OpenAI Compatible</option>
-              </select>
-            </label>
-            <label>
-              <span>Base URL</span>
-              <input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://api.example.com/v1" />
-            </label>
-            <label>
-              <span>Model</span>
-              <input value={model} onChange={(event) => setModel(event.target.value)} placeholder="gpt-4.1-mini / deepseek-chat" />
-            </label>
-            <label>
-              <span>API Key</span>
-              <input value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={llm?.api_key_configured ? '已保存，留空保留' : '未配置'} type="password" />
-            </label>
-            <div className="settings-row">
-              <label>
-                <span>温度</span>
-                <input value={temperature} min="0" max="2" step="0.1" type="number" onChange={(event) => setTemperature(Number(event.target.value))} />
-              </label>
-              <label>
-                <span>输出上限</span>
-                <input value={maxOutputTokens} min="256" step="128" type="number" onChange={(event) => setMaxOutputTokens(Number(event.target.value))} />
-              </label>
-              <label>
-                <span>超时秒数</span>
-                <input value={timeoutSeconds} min="5" step="5" type="number" onChange={(event) => setTimeoutSeconds(Number(event.target.value))} />
-              </label>
-            </div>
-            <div className="settings-actions">
-              <button className="secondary" type="button" disabled={validatingConfig === 'llm'} onClick={() => onValidateConfig('llm')}>
-                {validatingConfig === 'llm' ? '校验中...' : '校验配置'}
-              </button>
-              <button className="primary" type="submit">
-                保存设置
-              </button>
-            </div>
-          </form>
-        </Panel>
-        <Panel title="Embedding Provider">
-          <form
-            className="settings-form"
-            onSubmit={(event) => {
-              event.preventDefault()
-              saveEmbedding()
-            }}
-          >
-            <label>
-              <span>Provider</span>
-              <select value={embeddingProvider} onChange={(event) => setEmbeddingProvider(event.target.value)}>
-                <option value="local_hashing">Local Hashing</option>
-                <option value="openai_compatible">OpenAI Compatible</option>
-              </select>
-            </label>
-            <label>
-              <span>Base URL</span>
-              <input
-                value={embeddingBaseUrl}
-                disabled={embeddingProvider === 'local_hashing'}
-                onChange={(event) => setEmbeddingBaseUrl(event.target.value)}
-                placeholder="https://api.example.com/v1"
-              />
-            </label>
-            <label>
-              <span>Model</span>
-              <input
-                value={embeddingModel}
-                disabled={embeddingProvider === 'local_hashing'}
-                onChange={(event) => setEmbeddingModel(event.target.value)}
-                placeholder="text-embedding-3-small / bge-m3"
-              />
-            </label>
-            <label>
-              <span>API Key</span>
-              <input
-                value={embeddingApiKey}
-                disabled={embeddingProvider === 'local_hashing'}
-                onChange={(event) => setEmbeddingApiKey(event.target.value)}
-                placeholder={embedding?.api_key_configured ? '已保存，留空保留' : '未配置'}
-                type="password"
-              />
-            </label>
-            <div className="settings-row">
-              <label>
-                <span>维度</span>
-                <input
-                  value={embeddingDimensions}
-                  disabled={embeddingProvider === 'local_hashing'}
-                  min="0"
-                  step="1"
-                  type="number"
-                  onChange={(event) => setEmbeddingDimensions(Number(event.target.value))}
-                />
-              </label>
-              <label>
-                <span>超时秒数</span>
-                <input
-                  value={embeddingTimeoutSeconds}
-                  disabled={embeddingProvider === 'local_hashing'}
-                  min="5"
-                  step="5"
-                  type="number"
-                  onChange={(event) => setEmbeddingTimeoutSeconds(Number(event.target.value))}
-                />
-              </label>
-            </div>
-            <div className="settings-readout">
-              <span>当前：{embedding?.provider ?? appSettings?.embedding_provider ?? 'local_hashing'}</span>
-              <span>模型：{embedding?.model ?? appSettings?.embedding_model ?? 'local-hashing-v1'}</span>
-              <span>密钥：{embedding?.api_key_configured ? '已保存' : embeddingProvider === 'local_hashing' ? '本地无需密钥' : '未配置'}</span>
-            </div>
-            <div className="settings-actions">
-              <button className="secondary" type="button" disabled={validatingConfig === 'embedding'} onClick={() => onValidateConfig('embedding')}>
-                {validatingConfig === 'embedding' ? '校验中...' : '校验配置'}
-              </button>
-              <button className="primary" type="submit">
-                保存 Embedding 设置
-              </button>
-            </div>
-          </form>
-        </Panel>
       </div>
       <Panel
         title="调试信息"
@@ -3211,280 +2022,43 @@ function ReportsView({
   )
 }
 
-function AnalysisView({
-  jobs,
-  queue,
-  worker,
-  prompts,
-  llm,
-  visibleCount,
-  runningJobId,
-  runningBatch,
-  queueAction,
-  workerAction,
-  onQueue,
-  onRun,
-  onRunBatch,
-  onQueueAction,
-  onWorkerAction,
-  onSaveLLM,
-}: {
-  jobs: AnalysisJob[]
-  queue: AnalysisQueueSummary | null
-  worker: AnalysisWorkerStatus | null
-  prompts: PromptVersion[]
-  llm: LLMSettings | null
-  visibleCount: number
-  runningJobId: number | null
-  runningBatch: boolean
-  queueAction: string | null
-  workerAction: 'start' | 'stop' | null
-  onQueue: () => void
-  onRun: (jobId: number) => void
-  onRunBatch: (limit: number) => void
-  onQueueAction: (action: string) => void
-  onWorkerAction: (action: 'start' | 'stop', payload?: { batch_size?: number; interval_seconds?: number }) => void
-  onSaveLLM: (value: Partial<LLMSettings>) => void
-}) {
-  const counts = countBy(jobs.map((job) => job.status))
-  const queueCounts = queue ?? {
-    pending: counts.pending ?? 0,
-    analyzing: counts.analyzing ?? 0,
-    completed: counts.completed ?? 0,
-    failed: counts.failed ?? 0,
-    skipped: counts.skipped ?? 0,
-    paused: counts.paused ?? 0,
-    total: jobs.length,
-  }
-  const [batchLimit, setBatchLimit] = useState(5)
-  const [workerBatchSize, setWorkerBatchSize] = useState(worker?.batch_size ?? 1)
-  const [workerInterval, setWorkerInterval] = useState(worker?.interval_seconds ?? 2)
-  const [provider, setProvider] = useState('openai_compatible')
-  const [baseUrl, setBaseUrl] = useState('')
-  const [model, setModel] = useState('')
-  const [apiKey, setApiKey] = useState('')
-  const [temperature, setTemperature] = useState(0.2)
-  const [maxOutputTokens, setMaxOutputTokens] = useState(1200)
-  const [timeoutSeconds, setTimeoutSeconds] = useState(60)
-
-  useEffect(() => {
-    if (!llm) return
-    setProvider(llm.provider || 'openai_compatible')
-    setBaseUrl(llm.base_url || '')
-    setModel(llm.model || '')
-    setTemperature(llm.temperature ?? 0.2)
-    setMaxOutputTokens(llm.max_output_tokens ?? 1200)
-    setTimeoutSeconds(llm.timeout_seconds ?? 60)
-  }, [llm])
-
-  useEffect(() => {
-    if (!worker) return
-    setWorkerBatchSize(worker.batch_size || 1)
-    setWorkerInterval(worker.interval_seconds || 2)
-  }, [worker?.batch_size, worker?.interval_seconds])
-
-  function submitSettings() {
-    onSaveLLM({
-      provider,
-      base_url: baseUrl.trim(),
-      model: model.trim(),
-      api_key: apiKey.trim() || undefined,
-      temperature,
-      max_output_tokens: maxOutputTokens,
-      timeout_seconds: timeoutSeconds,
-    })
-    setApiKey('')
-  }
-
-  return (
-    <section className="page-grid">
-      <header className="page-header">
-        <div>
-          <p className="eyebrow">大模型分析</p>
-          <h2>分析队列</h2>
-        </div>
-        <button className="primary" type="button" disabled={!visibleCount} onClick={onQueue}>
-          将已加载对话加入队列
-        </button>
-      </header>
-      <div className="stats-grid compact">
-        {(['pending', 'analyzing', 'completed', 'failed', 'paused', 'skipped'] as const).map((status) => (
-          <div className="stat-card" key={status}>
-            <span>{status}</span>
-            <strong>{queueCounts[status] ?? 0}</strong>
-          </div>
-        ))}
-      </div>
-      <div className="two-column">
-        <Panel
-          title="队列"
-          action={
-            <div className="panel-actions queue-actions">
-              <input
-                className="compact-number"
-                type="number"
-                min="1"
-                max="50"
-                value={batchLimit}
-                onChange={(event) => setBatchLimit(Number(event.target.value))}
-              />
-              <button className="secondary compact-button" type="button" disabled={runningBatch || !queueCounts.pending} onClick={() => onRunBatch(batchLimit)}>
-                {runningBatch ? '批量执行中' : '批量执行'}
-              </button>
-              <button className="secondary compact-button" type="button" disabled={queueAction !== null || !queueCounts.pending} onClick={() => onQueueAction('pause_pending')}>
-                {queueAction === 'pause_pending' ? '暂停中' : '暂停待处理'}
-              </button>
-              <button className="secondary compact-button" type="button" disabled={queueAction !== null || !queueCounts.paused} onClick={() => onQueueAction('resume_paused')}>
-                {queueAction === 'resume_paused' ? '恢复中' : '恢复暂停'}
-              </button>
-              <button className="secondary compact-button" type="button" disabled={queueAction !== null || !queueCounts.failed} onClick={() => onQueueAction('retry_failed')}>
-                {queueAction === 'retry_failed' ? '重试中' : '重试失败'}
-              </button>
-            </div>
-          }
-        >
-          <div className="queue-progress">
-            <span>总任务 {queueCounts.total}</span>
-            <span>待处理 {queueCounts.pending}</span>
-            <span>暂停 {queueCounts.paused}</span>
-            <span>失败 {queueCounts.failed}</span>
-          </div>
-          <div className="job-list">
-            {jobs.length ? (
-              jobs.map((job) => (
-                <article className="job-row" key={job.id}>
-                  <div className="job-main">
-                    <span className={`status-pill status-${job.status}`}>{job.status}</span>
-                    <button className="secondary compact-button" type="button" disabled={runningJobId !== null || runningBatch || job.status === 'paused'} onClick={() => onRun(job.id)}>
-                      {runningJobId === job.id ? '执行中' : job.status === 'failed' ? '重试' : job.status === 'completed' ? '重新分析' : '执行'}
-                    </button>
-                  </div>
-                  <strong>{job.title}</strong>
-                  <small>{job.platform} / {job.prompt_version} / {job.model_name || model || '未配置模型'} / {formatDate(job.updated_at)}</small>
-                  {job.error_message && <p>{job.error_message}</p>}
-                </article>
-              ))
-            ) : (
-              <p className="muted">还没有分析任务。先在对话列表中筛选并加载一批对话，再加入队列。</p>
-            )}
-          </div>
-        </Panel>
-        <Panel title="后台分析">
-          <div className="worker-grid">
-            <div className="settings-readout">
-              <span>状态：{worker?.running ? '运行中' : '已停止'}</span>
-              <span>已处理：{worker?.processed_jobs ?? 0}</span>
-              <span>失败：{worker?.failed_jobs ?? 0}</span>
-              <span>最近运行：{formatDate(worker?.last_run_at)}</span>
-            </div>
-            {worker?.last_error && <p className="muted">{worker.last_error}</p>}
-            <div className="settings-row">
-              <label>
-                <span>批大小</span>
-                <input type="number" min="1" max="10" value={workerBatchSize} onChange={(event) => setWorkerBatchSize(Number(event.target.value))} />
-              </label>
-              <label>
-                <span>间隔秒</span>
-                <input type="number" min="0.5" max="30" step="0.5" value={workerInterval} onChange={(event) => setWorkerInterval(Number(event.target.value))} />
-              </label>
-            </div>
-            <div className="panel-actions">
-              <button
-                className="primary compact-button"
-                type="button"
-                disabled={workerAction !== null || worker?.running}
-                onClick={() => onWorkerAction('start', { batch_size: workerBatchSize, interval_seconds: workerInterval })}
-              >
-                {workerAction === 'start' ? '启动中' : '启动后台'}
-              </button>
-              <button
-                className="secondary compact-button"
-                type="button"
-                disabled={workerAction !== null || !worker?.running}
-                onClick={() => onWorkerAction('stop')}
-              >
-                {workerAction === 'stop' ? '停止中' : '停止后台'}
-              </button>
-            </div>
-          </div>
-        </Panel>
-        <Panel title="Provider 与 Prompt">
-          <div className="settings-form">
-            <label>
-              <span>Provider</span>
-              <select value={provider} onChange={(event) => setProvider(event.target.value)}>
-                <option value="openai_compatible">OpenAI Compatible</option>
-              </select>
-            </label>
-            <label>
-              <span>Base URL</span>
-              <input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://api.example.com/v1" />
-            </label>
-            <label>
-              <span>Model</span>
-              <input value={model} onChange={(event) => setModel(event.target.value)} placeholder="gpt-4.1-mini / deepseek-chat" />
-            </label>
-            <label>
-              <span>API Key</span>
-              <input value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={llm?.api_key_configured ? '已保存，留空保留' : '未配置'} type="password" />
-            </label>
-            <div className="settings-row">
-              <label>
-                <span>温度</span>
-                <input value={temperature} min="0" max="2" step="0.1" type="number" onChange={(event) => setTemperature(Number(event.target.value))} />
-              </label>
-              <label>
-                <span>输出上限</span>
-                <input value={maxOutputTokens} min="256" step="128" type="number" onChange={(event) => setMaxOutputTokens(Number(event.target.value))} />
-              </label>
-              <label>
-                <span>超时秒数</span>
-                <input value={timeoutSeconds} min="5" step="5" type="number" onChange={(event) => setTimeoutSeconds(Number(event.target.value))} />
-              </label>
-            </div>
-            <button className="primary" type="button" onClick={submitSettings}>
-              保存 Provider
-            </button>
-          </div>
-          <div className="settings-readout">
-            <span>API Key：{llm?.api_key_configured ? '已配置' : '未配置'}</span>
-          </div>
-          <div className="prompt-list">
-            {prompts.map((prompt) => (
-              <details key={prompt.name}>
-                <summary>{prompt.name}</summary>
-                <p>{prompt.prompt_text}</p>
-              </details>
-            ))}
-          </div>
-        </Panel>
-      </div>
-    </section>
-  )
-}
-
 function ImportView({
   activeProvider,
   importingKind,
   health,
+  appSettings,
+  backupInfo,
+  restoringBackup,
+  exportingBackup,
   onActive,
   onUpload,
   onScan,
+  onExportBackup,
+  onRestore,
 }: {
   activeProvider: ProviderKind
   importingKind: ProviderKind | null
   health: 'checking' | 'ok' | 'offline'
+  appSettings: AppSettings | null
+  backupInfo: BackupInfo | null
+  restoringBackup: boolean
+  exportingBackup: boolean
   onActive: (kind: ProviderKind) => void
   onUpload: (file: File, provider: Provider) => void
   onScan: (provider: Provider) => void
+  onExportBackup: () => void
+  onRestore: (file: File) => void
 }) {
   return (
     <section className="page-grid">
       <header className="page-header">
         <div>
-          <p className="eyebrow">导入入口</p>
+          <p className="eyebrow">导入与备份</p>
           <h2>把散落的 AI 对话放进统一模型</h2>
         </div>
+        <button className="primary" type="button" disabled={exportingBackup} onClick={onExportBackup}>
+          {exportingBackup ? '导出中...' : '导出备份'}
+        </button>
       </header>
       <div className="import-grid">
         {providers.map((item) => (
@@ -3532,6 +2106,29 @@ function ImportView({
           </article>
         ))}
       </div>
+      <Panel title="数据与备份">
+        <div className="settings-readout">
+          <span>数据库：{appSettings?.database_path ?? backupInfo?.database_path ?? '未知'}</span>
+          <span>状态：{backupInfo?.database_exists ? '已创建' : '未创建'}</span>
+          <span>大小：{formatBytes(backupInfo?.database_size_bytes ?? 0)}</span>
+          <span>最近备份：{backupInfo?.latest_backup_at ? formatDate(backupInfo.latest_backup_at) : '暂无记录'}</span>
+          <span>隐私：{appSettings?.privacy_local_first ? '本地优先' : '未配置'}</span>
+        </div>
+        <label className="upload">
+          <input
+            type="file"
+            accept=".zip,application/zip"
+            disabled={restoringBackup}
+            onChange={(event) => {
+              const file = event.target.files?.[0]
+              if (file) onRestore(file)
+              event.currentTarget.value = ''
+            }}
+          />
+          <span>{restoringBackup ? '恢复中...' : '选择备份 ZIP 恢复'}</span>
+          <small>恢复会用备份里的 conversations.sqlite3 覆盖当前本地数据库。</small>
+        </label>
+      </Panel>
     </section>
   )
 }
@@ -3541,45 +2138,35 @@ function DetailView({
   loading,
   query,
   projects,
-  similarConversations,
   onClose,
   onAssignProject,
   onSaveConversation,
-  onSaveAnalysis,
-  onSelectSimilar,
 }: {
   detail: ConversationDetail | null
   loading: boolean
   query: string
   projects: ProjectSummary[]
-  similarConversations: SemanticSearchResult[]
   onClose: () => void
   onAssignProject: (conversationId: number, project: string) => void
   onSaveConversation: (conversationId: number, payload: { title: string; summary: string; tags: string[]; project: string }) => void
-  onSaveAnalysis: (conversationId: number, payload: { summary: string; todo_items: string[] }) => void
-  onSelectSimilar: (conversationId: number) => void
 }) {
   const [titleInput, setTitleInput] = useState('')
   const [summaryInput, setSummaryInput] = useState('')
   const [tagsInput, setTagsInput] = useState('')
   const [projectInput, setProjectInput] = useState('')
-  const [analysisSummaryInput, setAnalysisSummaryInput] = useState('')
-  const [todoInput, setTodoInput] = useState('')
 
   useEffect(() => {
     setTitleInput(detail?.title ?? '')
     setSummaryInput(detail?.summary ?? '')
     setTagsInput((detail?.tags ?? []).join('，'))
     setProjectInput(detail?.project ?? '')
-    setAnalysisSummaryInput(detail?.analysis?.summary ?? '')
-    setTodoInput((detail?.analysis?.todo_items ?? []).join('\n'))
-  }, [detail?.id, detail?.title, detail?.summary, detail?.project, detail?.tags, detail?.analysis])
+  }, [detail?.id, detail?.title, detail?.summary, detail?.project, detail?.tags])
 
   if (!detail && !loading) {
     return (
       <div className="detail-empty">
         <h3>选择一场对话</h3>
-        <p>右侧会显示原始消息、清洗文本、标签、项目归属和分析状态。</p>
+        <p>右侧会显示原始消息、清洗文本、标签和项目归属。</p>
       </div>
     )
   }
@@ -3606,7 +2193,6 @@ function DetailView({
           <span>{detail.message_count} 条消息</span>
           <span>用户 {detail.user_message_count}</span>
           <span>AI {detail.assistant_message_count}</span>
-          <span>{detail.analysis_status}</span>
         </div>
         <div className="project-assign">
           <input list="project-names" value={projectInput} onChange={(event) => setProjectInput(event.target.value)} placeholder="所属项目" />
@@ -3661,80 +2247,6 @@ function DetailView({
           </label>
         </div>
       </section>
-      {detail.analysis ? (
-        <section className="analysis-detail">
-          <header>
-            <div>
-              <p className="eyebrow">AI 分析</p>
-              <h3>{detail.analysis.generated_title || detail.title}</h3>
-            </div>
-            <span className="status-pill status-completed">{detail.analysis.model_name || detail.analysis.prompt_version}</span>
-          </header>
-          <p>{detail.analysis.summary || detail.summary || '暂无分析摘要。'}</p>
-          <div className="analysis-grid">
-            <AnalysisList title="主题" items={detail.analysis.topics} />
-            <AnalysisList title="关键点" items={detail.analysis.key_points} />
-            <AnalysisList title="决策" items={detail.analysis.decisions} />
-            <AnalysisList title="待办" items={detail.analysis.todo_items} />
-            <AnalysisList title="可复用知识" items={detail.analysis.reusable_knowledge} />
-            <AnalysisList title="风险提示" items={detail.analysis.risk_notes} />
-          </div>
-          <div className="detail-meta">
-            <span>意图：{detail.analysis.intent || '未识别'}</span>
-            <span>项目建议：{detail.analysis.project_suggestion || '无'}</span>
-            <span>Prompt：{detail.analysis.prompt_version || '无'}</span>
-            <span>{formatDate(detail.analysis.updated_at)}</span>
-          </div>
-          <div className="edit-grid">
-            <label className="wide">
-              分析摘要
-              <textarea value={analysisSummaryInput} onChange={(event) => setAnalysisSummaryInput(event.target.value)} rows={3} />
-            </label>
-            <label className="wide">
-              待办事项
-              <textarea value={todoInput} onChange={(event) => setTodoInput(event.target.value)} rows={5} />
-            </label>
-            <button
-              className="secondary wide"
-              type="button"
-              onClick={() => onSaveAnalysis(detail.id, { summary: analysisSummaryInput, todo_items: splitLines(todoInput) })}
-            >
-              保存分析修正
-            </button>
-          </div>
-        </section>
-      ) : (
-        <section className="analysis-detail empty-analysis">
-          <header>
-            <div>
-              <p className="eyebrow">AI 分析</p>
-              <h3>尚未完成分析</h3>
-            </div>
-          </header>
-          <p>把这场对话加入分析队列并执行后，这里会显示摘要、关键点、决策、待办、知识和风险提示。</p>
-        </section>
-      )}
-      <section className="analysis-detail similar-detail">
-        <header>
-          <div>
-            <p className="eyebrow">相似对话</p>
-            <h3>历史相关讨论</h3>
-          </div>
-        </header>
-        {similarConversations.length ? (
-          <div className="similar-list">
-            {similarConversations.map((item) => (
-              <button type="button" key={item.conversation_id} onClick={() => onSelectSimilar(item.conversation_id)}>
-                <span className="status-pill">相似 {Math.round(item.score * 100)}%</span>
-                <strong>{item.title}</strong>
-                <small>{item.snippet}</small>
-              </button>
-            ))}
-          </div>
-        ) : (
-          <p className="muted">重建语义索引后，这里会显示相似问题、相似项目和历史相关讨论。</p>
-        )}
-      </section>
       <div className="messages">
         {detail.summary && (
           <article className="message summary">
@@ -3755,23 +2267,6 @@ function DetailView({
         ))}
       </div>
     </>
-  )
-}
-
-function AnalysisList({ title, items }: { title: string; items: string[] }) {
-  return (
-    <section>
-      <strong>{title}</strong>
-      {items.length ? (
-        <ul>
-          {items.map((item, index) => (
-            <li key={`${title}-${index}`}>{item}</li>
-          ))}
-        </ul>
-      ) : (
-        <p className="muted">无</p>
-      )}
-    </section>
   )
 }
 
@@ -3854,71 +2349,6 @@ function IconChat() {
   )
 }
 
-function IconTag() {
-  return (
-    <svg {...iconProps()}>
-      <path d="M3.5 12.5 12 4h6.5V10.5L10.5 18.5a2 2 0 0 1-2.8 0L3.5 14.3a2 2 0 0 1 0-2.8Z" />
-      <circle cx="15.5" cy="8.5" r="1.2" fill="currentColor" stroke="none" />
-    </svg>
-  )
-}
-
-function IconFolder() {
-  return (
-    <svg {...iconProps()}>
-      <path d="M3.5 8.5A2.5 2.5 0 0 1 6 6h3.2l1.6 2H18a2.5 2.5 0 0 1 2.5 2.5v7A2.5 2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5v-9Z" />
-    </svg>
-  )
-}
-
-function IconCheck() {
-  return (
-    <svg {...iconProps()}>
-      <path d="M8.5 4.5h7A3 3 0 0 1 18.5 7.5v9A3 3 0 0 1 15.5 19.5h-7A3 3 0 0 1 5.5 16.5v-9A3 3 0 0 1 8.5 4.5Z" />
-      <path d="m9 12 2 2 4-4" />
-    </svg>
-  )
-}
-
-function IconBook() {
-  return (
-    <svg {...iconProps()}>
-      <path d="M5 5.5A2.5 2.5 0 0 1 7.5 3H19v15.5H7.5A2.5 2.5 0 0 0 5 21" />
-      <path d="M5 5.5v15.5" />
-      <path d="M9 7.5h6" />
-    </svg>
-  )
-}
-
-function IconSpark() {
-  return (
-    <svg {...iconProps()}>
-      <path d="m12 3 1.4 4.6L18 9l-4.6 1.4L12 15l-1.4-4.6L6 9l4.6-1.4L12 3Z" />
-      <path d="m18.5 14 .8 2.7 2.7.8-2.7.8-.8 2.7-.8-2.7-2.7-.8 2.7-.8.8-2.7Z" />
-    </svg>
-  )
-}
-
-function IconClock() {
-  return (
-    <svg {...iconProps()}>
-      <circle cx="12" cy="12" r="8" />
-      <path d="M12 8v4.5l3 2" />
-    </svg>
-  )
-}
-
-function IconDoc() {
-  return (
-    <svg {...iconProps()}>
-      <path d="M7.5 3.5h6l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-8.5A1.5 1.5 0 0 1 6 19V5A1.5 1.5 0 0 1 7.5 3.5Z" />
-      <path d="M13.5 3.5V8H18" />
-      <path d="M9 12h6" />
-      <path d="M9 15.5h4" />
-    </svg>
-  )
-}
-
 function IconSearch() {
   return (
     <svg {...iconProps()}>
@@ -3972,10 +2402,6 @@ function downloadBlob(blob: Blob, filename: string) {
   URL.revokeObjectURL(url)
 }
 
-function safeFilename(value: string) {
-  return value.trim().replace(/[\\/:*?"<>|]+/g, '_') || 'project'
-}
-
 function highlight(text: string, query: string) {
   const needle = query.trim()
   if (!needle || !text) return text
@@ -3998,13 +2424,6 @@ function sortedUnique(values: string[]) {
   return Array.from(new Set(values.filter(Boolean))).sort((a, b) => a.localeCompare(b))
 }
 
-function countBy(values: string[]) {
-  return values.reduce<Record<string, number>>((acc, value) => {
-    acc[value] = (acc[value] ?? 0) + 1
-    return acc
-  }, {})
-}
-
 function splitMultivalue(value: string) {
   return value
     .split(/[\n,，、;；]/)
@@ -4022,13 +2441,6 @@ function textToKeywords(value: string) {
 
 function keywordsToText(values: string[]) {
   return values.join('，')
-}
-
-function splitLines(value: string) {
-  return value
-    .split('\n')
-    .map((item) => item.trim())
-    .filter(Boolean)
 }
 
 function sourceName(kind: string) {
