@@ -136,6 +136,7 @@ class ConversationListItem(BaseModel):
     analysis_error: str | None = None
     import_status: str = "normalized"
     import_error: str | None = None
+    starred: bool = False
 
 
 class ConversationPage(BaseModel):
@@ -179,6 +180,7 @@ class ConversationDetail(BaseModel):
     import_status: str = "normalized"
     import_error: str | None = None
     metadata: dict = Field(default_factory=dict)
+    starred: bool = False
     messages: list[MessageItem]
     analysis: "ConversationAnalysis | None" = None
 
@@ -321,6 +323,7 @@ class ConversationUpdateRequest(BaseModel):
     summary: str | None = None
     tags: list[str] | None = None
     project: str | None = None
+    starred: bool | None = None
 
 
 class ProjectSummary(BaseModel):

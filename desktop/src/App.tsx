@@ -1,5 +1,7 @@
 ﻿import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import './App.css'
 
 const queryApiBase = new URLSearchParams(window.location.search).get('apiBase')
@@ -40,6 +42,7 @@ type ConversationListItem = {
   analysis_error?: string | null
   import_status: string
   import_error?: string | null
+  starred: boolean
 }
 
 type ConversationPage = {
@@ -430,6 +433,7 @@ function App() {
   const [platformFilter, setPlatformFilter] = useState('')
   const [projectFilter, setProjectFilter] = useState('')
   const [query, setQuery] = useState('')
+  const [starredOnly, setStarredOnly] = useState(false)
   const [enhancedQuery, setEnhancedQuery] = useState('')
   const [sort, setSort] = useState('activity_desc')
   const [trendMode, setTrendMode] = useState<'7d' | '30d' | '12m'>('7d')
@@ -506,6 +510,7 @@ function App() {
     const params = new URLSearchParams({ limit: String(conversationPageSize), offset: String(offset), sort })
     if (platformFilter) params.set('platform', platformFilter)
     if (projectFilter) params.set('project', projectFilter)
+    if (starredOnly) params.set('starred', 'true')
     if (query.trim()) params.set('q', query.trim())
     const response = await fetch(`${API_BASE}/conversations/page?${params}`)
     if (!response.ok) throw new Error(`对话列表请求失败：${response.status}`)
@@ -752,7 +757,7 @@ function App() {
       void loadConversations().catch((cause) => setError(cause instanceof Error ? cause.message : '对话列表请求失败'))
     }, 180)
     return () => window.clearTimeout(timer)
-  }, [platformFilter, projectFilter, query, sort])
+  }, [platformFilter, projectFilter, starredOnly, query, sort])
 
   useEffect(() => {
     void loadTimeline(timelineGrain).catch((cause) => setError(cause instanceof Error ? cause.message : '时间线请求失败'))
@@ -871,6 +876,22 @@ function App() {
     } finally {
       setImportingKind(null)
     }
+  }
+
+  async function toggleStar(conversationId: number, next: boolean) {
+    const response = await fetch(`${API_BASE}/conversations/${conversationId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ starred: next }),
+    })
+    if (!response.ok) {
+      setError(`收藏操作失败：${response.status}`)
+      return
+    }
+    const data = (await response.json()) as ConversationDetail
+    setDetail((current) => (current && current.id === conversationId ? data : current))
+    setConversations((current) => current.map((item) => (item.id === conversationId ? { ...item, starred: next } : item)))
+    if (starredOnly && !next) void loadConversations()
   }
 
   async function assignProject(conversationId: number, project: string) {
@@ -1072,13 +1093,16 @@ function App() {
             query={query}
             platformFilter={platformFilter}
             projectFilter={projectFilter}
+            starredOnly={starredOnly}
             sort={sort}
             selectedId={selectedId}
             onQuery={setQuery}
             onPlatform={setPlatformFilter}
             onProject={setProjectFilter}
+            onStarredOnly={setStarredOnly}
             onSort={setSort}
             onSelect={setSelectedId}
+            onToggleStar={(id, next) => void toggleStar(id, next)}
             onLoadMore={() => void loadMoreConversations()}
           />
         )}
@@ -1149,8 +1173,8 @@ function App() {
         <DetailView
           detail={detail}
           loading={loadingDetail}
-          query={query}
           projects={projects}
+          onToggleStar={(id, next) => void toggleStar(id, next)}
           onClose={() => setSelectedId(null)}
           onAssignProject={(conversationId, project) => void assignProject(conversationId, project)}
           onSaveConversation={(conversationId, payload) => void saveConversationEdits(conversationId, payload)}
@@ -1370,13 +1394,16 @@ function ConversationWorkspace({
   query,
   platformFilter,
   projectFilter,
+  starredOnly,
   sort,
   selectedId,
   onQuery,
   onPlatform,
   onProject,
+  onStarredOnly,
   onSort,
   onSelect,
+  onToggleStar,
   onLoadMore,
 }: {
   conversations: ConversationListItem[]
@@ -1388,13 +1415,16 @@ function ConversationWorkspace({
   query: string
   platformFilter: string
   projectFilter: string
+  starredOnly: boolean
   sort: string
   selectedId: number | null
   onQuery: (value: string) => void
   onPlatform: (value: string) => void
   onProject: (value: string) => void
+  onStarredOnly: (value: boolean) => void
   onSort: (value: string) => void
   onSelect: (id: number) => void
+  onToggleStar: (id: number, next: boolean) => void
   onLoadMore: () => void
 }) {
   return (
@@ -1430,6 +1460,14 @@ function ConversationWorkspace({
           <option value="message_desc">消息数多到少</option>
           <option value="message_asc">消息数少到多</option>
         </select>
+        <button
+          className={`star-filter ${starredOnly ? 'on' : ''}`}
+          type="button"
+          onClick={() => onStarredOnly(!starredOnly)}
+          title="只显示收藏的对话"
+        >
+          {starredOnly ? '★ 仅收藏' : '☆ 仅收藏'}
+        </button>
       </div>
       <ConversationList
         conversations={conversations}
@@ -1439,6 +1477,7 @@ function ConversationWorkspace({
         query={query}
         selectedId={selectedId}
         onSelect={onSelect}
+        onToggleStar={onToggleStar}
         onLoadMore={onLoadMore}
       />
     </section>
@@ -1453,6 +1492,7 @@ function ConversationList({
   query,
   selectedId,
   onSelect,
+  onToggleStar,
   onLoadMore,
 }: {
   conversations: ConversationListItem[]
@@ -1462,6 +1502,7 @@ function ConversationList({
   query: string
   selectedId: number | null
   onSelect: (id: number) => void
+  onToggleStar: (id: number, next: boolean) => void
   onLoadMore: () => void
 }) {
   if (!conversations.length) return <EmptyState title="没有匹配对话" body="换一个关键词，或者清空平台、标签和项目筛选。" />
@@ -1478,6 +1519,17 @@ function ConversationList({
       <div className="conversation-grid">
         {conversations.map((item) => (
           <article className={`conversation-card ${item.id === selectedId ? 'selected' : ''}`} key={item.id}>
+            <button
+              type="button"
+              className={`star-toggle ${item.starred ? 'on' : ''}`}
+              title={item.starred ? '取消收藏' : '收藏'}
+              onClick={(event) => {
+                event.stopPropagation()
+                onToggleStar(item.id, !item.starred)
+              }}
+            >
+              {item.starred ? '★' : '☆'}
+            </button>
             <button type="button" className="card-main" onClick={() => onSelect(item.id)}>
               <h3>{highlight(item.title, query)}</h3>
               <p>{highlight(item.summary || item.original_title || '暂无摘要，打开详情查看完整原始消息。', query)}</p>
@@ -2220,16 +2272,16 @@ function ImportView({
 function DetailView({
   detail,
   loading,
-  query,
   projects,
+  onToggleStar,
   onClose,
   onAssignProject,
   onSaveConversation,
 }: {
   detail: ConversationDetail | null
   loading: boolean
-  query: string
   projects: ProjectSummary[]
+  onToggleStar: (id: number, next: boolean) => void
   onClose: () => void
   onAssignProject: (conversationId: number, project: string) => void
   onSaveConversation: (conversationId: number, payload: { title: string; summary: string; project: string }) => void
@@ -2281,6 +2333,14 @@ function DetailView({
           <h2>{detail.title}</h2>
         </div>
         <div className="detail-actions">
+          <button
+            type="button"
+            className={`star-toggle inline ${detail.starred ? 'on' : ''}`}
+            title={detail.starred ? '取消收藏' : '收藏'}
+            onClick={() => onToggleStar(detail.id, !detail.starred)}
+          >
+            {detail.starred ? '★' : '☆'}
+          </button>
           <a className="secondary compact-button" href={`${API_BASE}/exports/conversations/${detail.id}/markdown`} target="_blank" rel="noreferrer">
             导出 MD
           </a>
@@ -2370,7 +2430,7 @@ function DetailView({
                   <strong>{roleName(message.role)}</strong>
                   <span>{formatDate(message.created_at)}</span>
                 </header>
-                <p>{highlight(message.content, query)}</p>
+                <MessageBody content={message.content} />
               </article>
             ))
           ) : showProcess || expandedGroups.has(index) ? (
@@ -2394,7 +2454,7 @@ function DetailView({
                     <strong>{roleName(message.role)}</strong>
                     <span>{formatDate(message.created_at)}</span>
                   </header>
-                  <p>{highlight(message.content, query)}</p>
+                  <MessageBody content={message.content} />
                 </article>
               ))}
             </div>
@@ -2422,6 +2482,17 @@ function isDialogueRole(role: string) {
 }
 
 type MessageSegment = { kind: 'dialogue' | 'process'; messages: MessageItem[]; roles: string[] }
+
+// 消息正文按 Markdown 渲染:代码块/列表/表格对技术对话至关重要。
+const markdownPlugins = [remarkGfm]
+
+function MessageBody({ content }: { content: string }) {
+  return (
+    <div className="message-body">
+      <ReactMarkdown remarkPlugins={markdownPlugins}>{content}</ReactMarkdown>
+    </div>
+  )
+}
 
 function segmentMessages(messages: MessageItem[]): MessageSegment[] {
   const segments: MessageSegment[] = []

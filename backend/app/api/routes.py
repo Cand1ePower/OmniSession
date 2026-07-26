@@ -670,6 +670,7 @@ def conversations_page(
     start_date: str | None = Query(default=None),
     end_date: str | None = Query(default=None),
     q: str | None = Query(default=None),
+    starred: bool = Query(default=False),
     sort: str = Query(default="activity_desc"),
     limit: int = Query(default=80, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
@@ -685,6 +686,7 @@ def conversations_page(
             start_date=start_date,
             end_date=end_date,
             query=q,
+            starred=starred or None,
         )
         rows = list_conversations(
             connection,
@@ -696,6 +698,7 @@ def conversations_page(
             start_date=start_date,
             end_date=end_date,
             query=q,
+            starred=starred or None,
             sort=sort,
             limit=limit,
             offset=offset,
@@ -788,6 +791,7 @@ def update_conversation(conversation_id: int, payload: ConversationUpdateRequest
             summary=payload.summary,
             tags=payload.tags,
             project=payload.project,
+            starred=payload.starred,
         )
     if not changed:
         raise HTTPException(status_code=404, detail="Conversation not found")
@@ -1549,6 +1553,7 @@ def conversation_detail(conversation_id: int) -> ConversationDetail:
         analysis_error=row["analysis_error"],
         import_status=row["import_status"],
         import_error=row["import_error"],
+        starred=bool(row["starred"]),
         metadata=json.loads(row["metadata_json"] or "{}"),
         analysis=_analysis_response(analysis_row) if analysis_row is not None else None,
         messages=[

@@ -1498,6 +1498,139 @@ select:disabled {
   padding: 10px 20px 0;
 }
 
+/* 收藏星标 */
+.conversation-card {
+  position: relative;
+}
+
+.star-toggle {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  z-index: 1;
+  padding: 2px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--faint);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.star-toggle:hover {
+  color: var(--warn);
+}
+
+.star-toggle.on {
+  color: var(--warn);
+}
+
+.star-toggle.inline {
+  position: static;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.star-filter {
+  min-height: 34px;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.star-filter.on {
+  color: var(--warn);
+  border-color: var(--warn-2);
+  background: rgba(196, 162, 122, 0.1);
+}
+
+/* Markdown 消息正文 */
+.message-body {
+  display: grid;
+  gap: 8px;
+  line-height: 1.65;
+  font-size: 13.5px;
+  word-break: break-word;
+}
+
+.message-body p,
+.message-body li {
+  margin: 0;
+}
+
+.message-body ul,
+.message-body ol {
+  margin: 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 3px;
+}
+
+.message-body pre {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: rgba(0, 0, 0, 0.35);
+  overflow-x: auto;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.message-body code {
+  font-family: Consolas, "JetBrains Mono", monospace;
+  font-size: 12.5px;
+}
+
+.message-body :not(pre) > code {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.message-body table {
+  border-collapse: collapse;
+  font-size: 12.5px;
+  display: block;
+  overflow-x: auto;
+}
+
+.message-body th,
+.message-body td {
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+}
+
+.message-body blockquote {
+  margin: 0;
+  padding: 4px 12px;
+  border-left: 3px solid var(--line-strong);
+  color: var(--muted);
+}
+
+.message-body h1,
+.message-body h2,
+.message-body h3,
+.message-body h4 {
+  font-size: 14px;
+  margin: 4px 0 0;
+}
+
+.message-body a {
+  color: var(--accent-strong);
+}
+
+.message-body hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
 .subhead-line {
   display: flex;
   flex-wrap: wrap;

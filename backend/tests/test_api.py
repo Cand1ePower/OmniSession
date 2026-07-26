@@ -74,6 +74,18 @@ def test_import_and_read_conversation(tmp_path: Path) -> None:
     assert duplicate_response.status_code == 200
     assert duplicate_response.json()["skipped_items"] == 1
 
+    # 收藏:打星 → 详情/列表可见 → 仅收藏过滤生效 → 取消后过滤为空。
+    conversation_id = conversations[0]["id"]
+    starred = client.patch(f"/api/conversations/{conversation_id}", json={"starred": True})
+    assert starred.status_code == 200
+    assert starred.json()["starred"] is True
+    starred_page = client.get("/api/conversations/page", params={"starred": True}).json()
+    assert starred_page["total"] == 1
+    assert starred_page["items"][0]["starred"] is True
+    unstarred = client.patch(f"/api/conversations/{conversation_id}", json={"starred": False})
+    assert unstarred.json()["starred"] is False
+    assert client.get("/api/conversations/page", params={"starred": True}).json()["total"] == 0
+
 
 def test_source_sync_status_reports_recent_import(tmp_path: Path) -> None:
     settings.database_path = tmp_path / "sync-status.sqlite3"

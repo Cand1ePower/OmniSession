@@ -330,6 +330,7 @@ def list_conversations(
     start_date: str | None = None,
     end_date: str | None = None,
     query: str | None = None,
+    starred: bool | None = None,
     sort: str = "activity_desc",
     limit: int = 100,
     offset: int = 0,
@@ -343,6 +344,7 @@ def list_conversations(
         start_date=start_date,
         end_date=end_date,
         query=query,
+        starred=starred,
     )
     order_by = {
         "created_desc": "COALESCE(created_at, imported_at) DESC, id DESC",
@@ -359,7 +361,7 @@ def list_conversations(
             SELECT id, source_kind, platform, source_type, title, original_title,
                 created_at, updated_at, imported_at, message_count,
                 user_message_count, assistant_message_count, tags_json, project,
-                summary, analysis_status, analysis_error, import_status, import_error
+                summary, analysis_status, analysis_error, import_status, import_error, starred
             FROM conversations
             {where}
             ORDER BY {order_by}
@@ -381,6 +383,7 @@ def count_conversations(
     start_date: str | None = None,
     end_date: str | None = None,
     query: str | None = None,
+    starred: bool | None = None,
 ) -> int:
     where, params = _conversation_filter_sql(
         source_kind=source_kind,
@@ -391,6 +394,7 @@ def count_conversations(
         start_date=start_date,
         end_date=end_date,
         query=query,
+        starred=starred,
     )
     row = connection.execute(f"SELECT COUNT(*) AS count FROM conversations {where}", params).fetchone()
     return int(row["count"] if row is not None else 0)
@@ -406,9 +410,12 @@ def _conversation_filter_sql(
     start_date: str | None = None,
     end_date: str | None = None,
     query: str | None = None,
+    starred: bool | None = None,
 ) -> tuple[str, list[object]]:
     params: list[object] = []
     clauses: list[str] = []
+    if starred:
+        clauses.append("starred = 1")
     if source_kind:
         clauses.append("source_kind = ?")
         params.append(source_kind)
@@ -1215,9 +1222,13 @@ def update_conversation_fields(
     summary: str | None = None,
     tags: list[str] | None = None,
     project: str | None = None,
+    starred: bool | None = None,
 ) -> bool:
     fields: list[str] = []
     params: list[object] = []
+    if starred is not None:
+        fields.append("starred = ?")
+        params.append(1 if starred else 0)
     if title is not None:
         clean_title = title.strip()
         if clean_title:
