@@ -11,10 +11,12 @@ from app.config import settings
 def get_connection(database_path: Path | None = None) -> sqlite3.Connection:
     path = database_path or settings.database_path
     path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(path)
+    # timeout=30:启动初扫等重写入阶段会短暂持有写锁,默认 5 秒会让并发请求 500。
+    connection = sqlite3.connect(path, timeout=30)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     connection.execute("PRAGMA journal_mode = WAL")
+    connection.execute("PRAGMA busy_timeout = 30000")
     return connection
 
 
