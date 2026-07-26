@@ -2270,6 +2270,29 @@ def set_extension_cursor(connection: sqlite3.Connection, *, platform: str, curso
     )
 
 
+def get_extension_runtime(connection: sqlite3.Connection) -> dict:
+    """扩展运行时状态(最近心跳时间、版本),用于"是否已安装"检测。"""
+    row = connection.execute("SELECT value_json FROM app_settings WHERE key = 'extension_runtime'").fetchone()
+    if row is None:
+        return {}
+    try:
+        value = json.loads(row["value_json"] or "{}")
+    except json.JSONDecodeError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def record_extension_heartbeat(connection: sqlite3.Connection, *, version: str) -> None:
+    connection.execute(
+        """
+        INSERT INTO app_settings(key, value_json, updated_at)
+        VALUES ('extension_runtime', ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = CURRENT_TIMESTAMP
+        """,
+        (_json({"last_seen_at": datetime.now(UTC).isoformat(timespec="seconds"), "version": version}),),
+    )
+
+
 def create_extension_sync_request(connection: sqlite3.Connection, *, platform: str) -> sqlite3.Row:
     """登记同步任务;同平台已有 pending/running 的直接复用,避免重复排队。"""
     existing = connection.execute(

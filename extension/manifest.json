@@ -3,7 +3,7 @@
   "name": "AI 对话记忆 Sync",
   "version": "0.1.0",
   "description": "按需增量拉取 ChatGPT 对话到本地 AI 对话记忆应用(只读、限速、用户触发)。",
-  "permissions": ["storage", "activeTab"],
+  "permissions": ["storage", "activeTab", "alarms"],
   "host_permissions": [
     "http://127.0.0.1/*",
     "http://localhost/*"

@@ -25,8 +25,10 @@ from app.db.repository import (
     create_or_get_source,
     create_project,
     get_extension_cursors,
+    get_extension_runtime,
     get_extension_sync_request,
     get_extension_token,
+    record_extension_heartbeat,
     list_extension_sync_requests,
     next_pending_extension_request,
     set_extension_cursor,
@@ -135,6 +137,7 @@ from app.models.schemas import (
     AnalysisWorkerStartRequest,
     AnalysisWorkerStatus,
     ExtensionFinishRequest,
+    ExtensionHeartbeatRequest,
     ExtensionIngestRequest,
     ExtensionIngestResponse,
     ExtensionStatus,
@@ -273,18 +276,82 @@ def create_extension_token() -> ExtensionTokenResponse:
     return ExtensionTokenResponse(token=token)
 
 
+_EXTENSION_ONLINE_WINDOW_SECONDS = 6 * 60  # 心跳周期 5 分钟,超过 6 分钟视为离线/未安装
+
+
 @router.get("/extension/status", response_model=ExtensionStatus)
 def extension_status() -> ExtensionStatus:
     with get_connection() as connection:
         token = get_extension_token(connection)
         cursors = get_extension_cursors(connection)
         requests = list_extension_sync_requests(connection, limit=10)
+        runtime = get_extension_runtime(connection)
+    last_seen_at = runtime.get("last_seen_at")
+    online = False
+    if last_seen_at:
+        try:
+            seen = datetime.fromisoformat(str(last_seen_at))
+            online = (datetime.now(UTC) - seen).total_seconds() < _EXTENSION_ONLINE_WINDOW_SECONDS
+        except ValueError:
+            online = False
     return ExtensionStatus(
         paired=bool(token),
         token=token,
+        online=online,
+        last_seen_at=last_seen_at,
+        extension_version=runtime.get("version"),
         cursors=cursors,
         requests=[_extension_request_item(row) for row in requests],
     )
+
+
+@router.post("/extension/heartbeat")
+def extension_heartbeat(payload: ExtensionHeartbeatRequest) -> dict:
+    """扩展存活心跳(免 token:只记录"装了",不暴露任何数据;后端仅监听本机)。"""
+    with transaction() as connection:
+        record_extension_heartbeat(connection, version=payload.version[:40])
+        paired = bool(get_extension_token(connection))
+    return {"ok": True, "paired": paired}
+
+
+@router.get("/extension/install-guide")
+def extension_install_guide() -> Response:
+    """本地安装引导页:应用发现扩展未安装时自动在浏览器打开这一页。"""
+    extension_dir = Path(__file__).resolve().parents[3] / "extension"
+    with get_connection() as connection:
+        token = get_extension_token(connection)
+    dir_display = str(extension_dir) if extension_dir.exists() else "(仓库 extension/ 目录)"
+    token_block = (
+        f"""<div class="step"><b>4. 配对</b><p>点扩展图标打开弹窗,后端地址与配对码如下(点击可复制):</p>
+        <code onclick="copyText(this)" title="点击复制">{token}</code></div>"""
+        if token
+        else """<div class="step"><b>4. 配对</b><p>回到应用「导入与备份 → 浏览器扩展同步」点「生成配对码」,再粘贴到扩展弹窗。</p></div>"""
+    )
+    html = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>安装 AI 对话记忆 Sync 扩展</title>
+<style>
+body{{max-width:640px;margin:40px auto;padding:0 20px;font-family:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:#1a1a1a;line-height:1.7}}
+h1{{font-size:20px}} .step{{margin:18px 0;padding:14px 16px;border:1px solid #ddd;border-radius:10px}}
+code{{display:inline-block;padding:4px 10px;margin-top:6px;background:#f4f4f4;border:1px solid #ddd;border-radius:6px;cursor:pointer;word-break:break-all;font-size:13px}}
+code:hover{{background:#eaeaea}} .hint{{color:#777;font-size:13px}} .copied{{background:#dcefe2 !important}}
+</style></head><body>
+<h1>安装浏览器扩展(约 1 分钟)</h1>
+<p class="hint">扩展装好后会自动连上本应用,以后同步 ChatGPT 只需在应用里点一下。</p>
+<div class="step"><b>1. 打开扩展管理页</b><p>在浏览器地址栏输入(点击可复制):</p><code onclick="copyText(this)">chrome://extensions</code><p class="hint">Edge 用 edge://extensions</p></div>
+<div class="step"><b>2. 打开右上角「开发者模式」开关</b></div>
+<div class="step"><b>3. 点「加载已解压的扩展程序」,选择这个目录(点击可复制):</b><br><code onclick="copyText(this)">{dir_display}</code></div>
+{token_block}
+<div class="step"><b>5. 完成</b><p>扩展弹窗里「保存并测试连接」显示已连接后,回到应用点「同步 ChatGPT」即可。后端地址(点击可复制):</p><code onclick="copyText(this)" id="api-base"></code></div>
+<script>
+document.getElementById('api-base').textContent = location.origin + '/api';
+function copyText(el) {{
+  navigator.clipboard.writeText(el.textContent).then(() => {{
+    el.classList.add('copied');
+    setTimeout(() => el.classList.remove('copied'), 800);
+  }});
+}}
+</script></body></html>"""
+    return Response(content=html, media_type="text/html; charset=utf-8")
 
 
 @router.post("/extension/sync-requests", response_model=ExtensionSyncRequestItem)
