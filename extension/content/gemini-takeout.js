@@ -20,7 +20,18 @@
   }
 
   function checkboxes(root = document) {
-    return Array.from(root.querySelectorAll('input[type="checkbox"], [role="checkbox"]')).filter(visible)
+    // 注意:Google Material 的勾选框是 opacity:0 的透明 input 盖在样式层下,
+    // 不能用常规可见性过滤(会全被滤掉,表现为"产品列表没加载出来")。
+    // 判据改为:自身或父元素有几何尺寸即可。
+    return Array.from(root.querySelectorAll('input[type="checkbox"], [role="checkbox"]')).filter((el) => {
+      if (!el.isConnected) return false
+      const rect = el.getBoundingClientRect()
+      if (rect.width > 1 && rect.height > 1) return true
+      const parent = el.parentElement
+      if (!parent) return false
+      const parentRect = parent.getBoundingClientRect()
+      return parentRect.width > 1 && parentRect.height > 1
+    })
   }
 
   function rowText(checkbox) {

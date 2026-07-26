@@ -216,6 +216,11 @@ async def import_deepseek(file: UploadFile = File(...)) -> ImportTaskResponse:
     return await _import_uploaded_file(file, kind="deepseek")
 
 
+@router.post("/imports/claude", response_model=ImportTaskResponse)
+async def import_claude(file: UploadFile = File(...)) -> ImportTaskResponse:
+    return await _import_uploaded_file(file, kind="claude")
+
+
 @router.post("/imports/codex/scan", response_model=ImportTaskResponse)
 def scan_codex(path: str | None = Query(default=None)) -> ImportTaskResponse:
     scan_path = Path(path).expanduser() if path else Path.home() / ".codex" / "sessions"
@@ -240,7 +245,7 @@ def download_watch_status() -> DownloadWatchStatus:
 
 # --- 浏览器扩展(Phase 4):按需拉取。应用侧登记任务,扩展侧领取/回传,token 配对鉴权。 ---
 
-_EXTENSION_PLATFORMS = {"chatgpt", "deepseek", "gemini"}
+_EXTENSION_PLATFORMS = {"chatgpt", "deepseek", "gemini", "claude"}
 
 
 def _extension_request_item(row) -> ExtensionSyncRequestItem:

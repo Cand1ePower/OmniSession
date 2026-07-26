@@ -1071,7 +1071,7 @@ def platform_statistics(connection: sqlite3.Connection) -> list[sqlite3.Row]:
     )
 
 
-KNOWN_SOURCE_KINDS = ("chatgpt", "gemini", "deepseek", "codex", "claude_code")
+KNOWN_SOURCE_KINDS = ("chatgpt", "gemini", "deepseek", "claude", "codex", "claude_code")
 
 
 def source_sync_status(connection: sqlite3.Connection) -> list[dict]:

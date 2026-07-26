@@ -7,7 +7,7 @@ const API_BASE = queryApiBase ?? import.meta.env.VITE_API_BASE ?? 'http://127.0.
 
 type ViewMode = 'search' | 'conversations' | 'review' | 'import' | 'settings'
 type ReviewTab = 'overview' | 'timeline' | 'reports'
-type ProviderKind = 'chatgpt' | 'gemini' | 'deepseek' | 'codex' | 'claude-code'
+type ProviderKind = 'chatgpt' | 'gemini' | 'deepseek' | 'claude' | 'codex' | 'claude-code'
 
 type ImportTask = {
   id: number
@@ -381,6 +381,17 @@ const providers: Provider[] = [
     actionLabel: '打开 DeepSeek',
     exportUrl: 'https://chat.deepseek.com/',
     fileHint: '支持 ZIP、JSON、HTML、TXT、Markdown',
+  },
+  {
+    kind: 'claude',
+    sourceKind: 'claude',
+    name: 'Claude',
+    description: '导入 Claude 官方导出 ZIP（含 conversations.json）或单独的 JSON 文件。',
+    endpoint: '/imports/claude',
+    accept: '.zip,.json,application/zip,application/json',
+    actionLabel: '打开导出入口',
+    exportUrl: 'https://claude.ai/settings/data-privacy-controls',
+    fileHint: '支持 Claude 数据导出 ZIP 和 conversations.json',
   },
   {
     kind: 'codex',
@@ -820,8 +831,10 @@ function App() {
           showNotice('ChatGPT 导出已触发 📧 请留意邮箱：收到 OpenAI 邮件后点击其中的下载链接，文件下载完成会被自动导入。')
         } else if (request.platform === 'deepseek') {
           showNotice('DeepSeek 导出已触发，文件下载完成后会自动导入，无需其他操作。')
+        } else if (request.platform === 'claude') {
+          showNotice('Claude 导出已触发 📧 请留意邮箱：收到 Claude 邮件后点击其中的下载链接，文件下载完成会被自动导入。')
         } else if (request.platform === 'gemini') {
-          showNotice('Takeout 已自动只勾选 Gemini，请回到 Takeout 页面点「下一步」完成创建；打包完成后从邮件下载即自动导入。')
+          showNotice('Takeout 已自动选中 我的活动 → 仅 Gemini Apps，请回到 Takeout 页面点「下一步」完成创建；打包完成后从邮件下载即自动导入。')
         }
       } else if (request.status === 'failed' && previous !== undefined) {
         setError(`扩展导出任务 #${request.id}（${sourceName(request.platform)}）失败：${request.error_message ?? '未知原因'}`)
@@ -2331,8 +2344,16 @@ function ImportView({
             className="primary compact-button"
             type="button"
             disabled={requestingSync !== null}
+            onClick={() => onRequestSync('claude', 'https://claude.ai/settings/data-privacy-controls')}
+          >
+            {requestingSync === 'claude' ? '登记中...' : '导出 Claude'}
+          </button>
+          <button
+            className="primary compact-button"
+            type="button"
+            disabled={requestingSync !== null}
             onClick={() => onRequestSync('gemini', 'https://takeout.google.com/settings/takeout')}
-            title="自动在 Takeout 页面取消全选并只勾选 Gemini,勾好后你只需点「下一步」"
+            title="自动在 Takeout 页面选中 我的活动 → 仅 Gemini Apps,勾好后你只需点「下一步」"
           >
             {requestingSync === 'gemini' ? '登记中...' : '导出 Gemini'}
           </button>
@@ -2777,6 +2798,7 @@ function sourceName(kind: string) {
     chatgpt: 'ChatGPT',
     gemini: 'Gemini',
     deepseek: 'DeepSeek',
+    claude: 'Claude',
     codex: 'Codex',
     claude_code: 'Claude Code',
   }

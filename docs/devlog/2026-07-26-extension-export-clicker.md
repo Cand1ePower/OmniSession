@@ -69,6 +69,16 @@
 
 已知质量缺口:MyActivity.html 目前走通用 HTML 转录解析,拆不出多轮就整文件保底导入(数据不丢);待第一个真实 Takeout 包落地后按实际结构写专用解析器。
 
+## v0.4.0(2026-07-26,第三轮反馈 + Claude 支持)
+
+1. **Takeout"产品列表没加载出来"修复**(用户截图定位):列表明明已渲染,但 Google Material 勾选框是 **opacity:0 的透明 input** 盖在样式层下,原可见性过滤(要求 opacity>0.05)把它们全滤掉,导致误判"没加载"。`checkboxes()` 改为"自身或父元素有几何尺寸即可",不看透明度。
+2. **Claude 网页导出全链路**(新):
+   - 扩展 `content/claude-export.js`:任务 → 跳 `claude.ai/settings/data-privacy-controls`(SPA 整页跳转后脚本重启会重新领取 running 任务续跑)→ 标签行/按钮双路找「导出数据」→ 可选确认 → 完成后回应用 + 邮箱提醒。
+   - 后端:`POST /api/imports/claude`(手动导入入口)、`KNOWN_SOURCE_KINDS`/扩展平台白名单/schema 平台名迁移加 claude。
+   - **识别去歧义**:ChatGPT 和 Claude 的导出包都含 conversations.json——Claude 特征是 `users.json`/`projects.json`,以此区分;文件名含 claude 也直接判定。
+   - 导入器:`_extract_message_values` 加 `chat_messages` key(Claude 的 uuid/name/sender/text 本来就被宽容解析覆盖);跳过 Claude 的 users.json/projects.json 元数据文件;空 JSON 不再兜底成"文档对话"。
+   - 应用:导入页新增 Claude 上传卡片 + 扩展面板「导出 Claude」按钮 + 完成提示(留意邮箱)。
+
 ## 已知风险
 
 - DOM 自动点击天然脆弱:平台改版后需要更新文案候选/选择器。设计上失败必显式回报,绝不静默。

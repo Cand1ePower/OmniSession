@@ -86,7 +86,7 @@ def test_source_sync_status_reports_recent_import(tmp_path: Path) -> None:
     empty = client.get("/api/sources/status")
     assert empty.status_code == 200
     empty_rows = {row["kind"]: row for row in empty.json()}
-    assert set(empty_rows) == {"chatgpt", "gemini", "deepseek", "codex", "claude_code"}
+    assert set(empty_rows) == {"chatgpt", "gemini", "deepseek", "claude", "codex", "claude_code"}
     assert all(row["last_sync_at"] is None and row["conversation_count"] == 0 for row in empty_rows.values())
 
     zip_path = tmp_path / "chatgpt.zip"
@@ -868,10 +868,19 @@ def test_download_watcher_imports_only_new_export_packages(tmp_path: Path) -> No
     assert download_watch.check_once(watch_dir, min_age_seconds=0) == []
     assert len(client.get("/api/conversations").json()) == 1
 
-    # 识别规则:takeout 名字 → gemini(按名字判定,在打开 zip 之前);deepseek 名字 → deepseek。
+    # 识别规则:takeout 名字 → gemini(按名字判定,在打开 zip 之前);deepseek/claude 名字同理。
     assert download_watch.detect_kind(Path("takeout-20260726.zip")) == "gemini"
     assert download_watch.detect_kind(Path("deepseek-chat-history.zip")) == "deepseek"
+    assert download_watch.detect_kind(Path("claude-data-2026.zip")) == "claude"
     assert download_watch.detect_kind(Path("setup.exe")) is None
+
+    # ChatGPT 与 Claude 的导出包都含 conversations.json:按 users.json/projects.json 区分。
+    claude_zip = watch_dir / "data-2026-07-26.zip"
+    with zipfile.ZipFile(claude_zip, "w") as archive:
+        archive.writestr("conversations.json", "[]")
+        archive.writestr("users.json", "[]")
+        archive.writestr("projects.json", "[]")
+    assert download_watch.detect_kind(claude_zip) == "claude"
 
     status_response = client.get("/api/downloads/watch/status")
     assert status_response.status_code == 200
@@ -1094,6 +1103,52 @@ def test_extension_heartbeat_and_install_guide(tmp_path: Path) -> None:
     assert "chrome://extensions" in page
     assert "extension" in page
     assert "配对码" not in page
+
+
+def test_import_claude_export_zip(tmp_path: Path) -> None:
+    settings.database_path = tmp_path / "claude-import.sqlite3"
+    with get_connection(settings.database_path) as connection:
+        init_db(connection)
+
+    # Claude 官方导出结构:conversations.json(uuid/name/chat_messages/sender/text)+ users.json + projects.json。
+    zip_path = tmp_path / "data-2026-07-26.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr(
+            "conversations.json",
+            json.dumps(
+                [
+                    {
+                        "uuid": "claude-conv-1",
+                        "name": "记忆系统讨论",
+                        "created_at": "2026-07-20T10:00:00Z",
+                        "updated_at": "2026-07-20T10:30:00Z",
+                        "chat_messages": [
+                            {"uuid": "m1", "sender": "human", "text": "帮我设计一个本地记忆系统", "created_at": "2026-07-20T10:00:00Z"},
+                            {"uuid": "m2", "sender": "assistant", "text": "可以从聚合、备份、检索三个环节入手。", "created_at": "2026-07-20T10:01:00Z"},
+                        ],
+                    }
+                ],
+                ensure_ascii=False,
+            ),
+        )
+        archive.writestr("users.json", "[]")
+        archive.writestr("projects.json", "[]")
+
+    client = TestClient(app)
+    with zip_path.open("rb") as file:
+        response = client.post("/api/imports/claude", files={"file": ("data-2026-07-26.zip", file, "application/zip")})
+    assert response.status_code == 200
+    assert response.json()["imported_items"] == 1
+
+    conversations = client.get("/api/conversations").json()
+    assert len(conversations) == 1
+    assert conversations[0]["title"] == "记忆系统讨论"
+    assert conversations[0]["source_kind"] == "claude"
+    detail = client.get(f"/api/conversations/{conversations[0]['id']}").json()
+    assert [message["content"] for message in detail["messages"]] == [
+        "帮我设计一个本地记忆系统",
+        "可以从聚合、备份、检索三个环节入手。",
+    ]
 
 
 def test_extension_export_task_flow(tmp_path: Path) -> None:

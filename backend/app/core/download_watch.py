@@ -38,6 +38,8 @@ def detect_kind(path: Path) -> str | None:
         return None
     if "deepseek" in name:
         return "deepseek"
+    if "claude" in name:
+        return "claude"
     if suffix == ".zip":
         if "takeout" in name:
             return "gemini"
@@ -46,7 +48,12 @@ def detect_kind(path: Path) -> str | None:
                 members = archive.namelist()
         except (OSError, zipfile.BadZipFile):
             return None  # 损坏或还在下载
+        basenames = {member.rsplit("/", 1)[-1].casefold() for member in members}
         if any(member.endswith("conversations.json") for member in members):
+            # ChatGPT 和 Claude 的导出包都有 conversations.json:
+            # Claude 特征是 users.json / projects.json;ChatGPT 特征是 chat.html / user.json。
+            if "users.json" in basenames or "projects.json" in basenames:
+                return "claude"
             return "chatgpt"
         if any(member.startswith("Takeout/") for member in members):
             return "gemini"

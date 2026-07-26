@@ -93,12 +93,16 @@ def _extract_zip(path: Path, target: Path) -> None:
 def _parse_file(path: Path, *, source_kind: str) -> list[ImportedConversation]:
     if source_kind == "deepseek" and path.name.lower() == "user.json":
         return []
+    if source_kind == "claude" and path.name.lower() in {"users.json", "projects.json"}:
+        return []  # Claude 导出里的账号/项目元数据,不是对话
     suffix = path.suffix.lower()
     if suffix == ".json":
         raw = json.loads(path.read_text(encoding="utf-8"))
         parsed = _parse_json_value(raw, source_kind=source_kind, file_path=path)
         if parsed:
             return parsed
+        if raw in ([], {}):
+            return []  # 空 JSON 不值得留一条"文档对话"
         return [_document_conversation(path, source_kind=source_kind, text=json.dumps(raw, ensure_ascii=False))]
     text = path.read_text(encoding="utf-8", errors="replace")
     if suffix in {".html", ".htm"}:
@@ -551,7 +555,7 @@ def _conversation_from_object(
 
 
 def _extract_message_values(raw: dict[str, Any]) -> list[Any]:
-    for key in ("messages", "turns", "entries", "mapping", "history"):
+    for key in ("messages", "chat_messages", "turns", "entries", "mapping", "history"):
         value = raw.get(key)
         if isinstance(value, list):
             return value

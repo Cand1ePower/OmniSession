@@ -237,10 +237,11 @@ def _migrate_conversations(connection: sqlite3.Connection) -> None:
     connection.execute("UPDATE conversations SET platform = 'ChatGPT' WHERE platform = 'chatgpt'")
     connection.execute("UPDATE conversations SET platform = 'Gemini' WHERE platform = 'gemini'")
     connection.execute("UPDATE conversations SET platform = 'DeepSeek' WHERE platform = 'deepseek'")
+    connection.execute("UPDATE conversations SET platform = 'Claude' WHERE platform = 'claude'")
     connection.execute("UPDATE conversations SET platform = 'Codex' WHERE platform = 'codex'")
     connection.execute("UPDATE conversations SET platform = 'Claude Code' WHERE platform = 'claude_code'")
     connection.execute("UPDATE conversations SET original_title = title WHERE original_title = ''")
-    connection.execute("UPDATE conversations SET source_type = 'web_export' WHERE source_type = 'manual_import' AND source_kind IN ('chatgpt', 'gemini', 'deepseek')")
+    connection.execute("UPDATE conversations SET source_type = 'web_export' WHERE source_type = 'manual_import' AND source_kind IN ('chatgpt', 'gemini', 'deepseek', 'claude')")
     connection.execute("UPDATE conversations SET source_type = 'local_file' WHERE source_kind IN ('codex', 'claude_code')")
     connection.execute(
         """
