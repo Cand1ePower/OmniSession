@@ -24,6 +24,7 @@ from app.db.repository import (
     create_import_task,
     create_or_get_source,
     create_project,
+    expire_stale_extension_requests,
     get_extension_cursors,
     get_extension_runtime,
     get_extension_sync_request,
@@ -266,7 +267,7 @@ def _require_extension_token(header_token: str | None) -> None:
         raise HTTPException(status_code=401, detail="配对码不正确")
 
 
-@router.post("/extension/token", response_model=ExtensionTokenResponse)
+@advanced_router.post("/extension/token", response_model=ExtensionTokenResponse)
 def create_extension_token() -> ExtensionTokenResponse:
     import secrets
 
@@ -316,17 +317,9 @@ def extension_heartbeat(payload: ExtensionHeartbeatRequest) -> dict:
 
 @router.get("/extension/install-guide")
 def extension_install_guide() -> Response:
-    """本地安装引导页:应用发现扩展未安装时自动在浏览器打开这一页。"""
+    """本地安装引导页:应用发现扩展未安装时自动在浏览器打开这一页。新模型免配对。"""
     extension_dir = Path(__file__).resolve().parents[3] / "extension"
-    with get_connection() as connection:
-        token = get_extension_token(connection)
     dir_display = str(extension_dir) if extension_dir.exists() else "(仓库 extension/ 目录)"
-    token_block = (
-        f"""<div class="step"><b>4. 配对</b><p>点扩展图标打开弹窗,后端地址与配对码如下(点击可复制):</p>
-        <code onclick="copyText(this)" title="点击复制">{token}</code></div>"""
-        if token
-        else """<div class="step"><b>4. 配对</b><p>回到应用「导入与备份 → 浏览器扩展同步」点「生成配对码」,再粘贴到扩展弹窗。</p></div>"""
-    )
     html = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <title>安装 AI 对话记忆 Sync 扩展</title>
 <style>
@@ -335,15 +328,15 @@ h1{{font-size:20px}} .step{{margin:18px 0;padding:14px 16px;border:1px solid #dd
 code{{display:inline-block;padding:4px 10px;margin-top:6px;background:#f4f4f4;border:1px solid #ddd;border-radius:6px;cursor:pointer;word-break:break-all;font-size:13px}}
 code:hover{{background:#eaeaea}} .hint{{color:#777;font-size:13px}} .copied{{background:#dcefe2 !important}}
 </style></head><body>
-<h1>安装浏览器扩展(约 1 分钟)</h1>
-<p class="hint">扩展装好后会自动连上本应用,以后同步 ChatGPT 只需在应用里点一下。</p>
+<h1>安装浏览器扩展(约 1 分钟,无需配对)</h1>
+<p class="hint">装好后:在应用里点「导出 ChatGPT / DeepSeek」,扩展会在平台页面自动完成导出点击;
+下载的导出包落地后应用自动导入。扩展会自动找到本应用,不需要填任何地址。</p>
 <div class="step"><b>1. 打开扩展管理页</b><p>在浏览器地址栏输入(点击可复制):</p><code onclick="copyText(this)">chrome://extensions</code><p class="hint">Edge 用 edge://extensions</p></div>
 <div class="step"><b>2. 打开右上角「开发者模式」开关</b></div>
 <div class="step"><b>3. 点「加载已解压的扩展程序」,选择这个目录(点击可复制):</b><br><code onclick="copyText(this)">{dir_display}</code></div>
-{token_block}
-<div class="step"><b>5. 完成</b><p>扩展弹窗里「保存并测试连接」显示已连接后,回到应用点「同步 ChatGPT」即可。后端地址(点击可复制):</p><code onclick="copyText(this)" id="api-base"></code></div>
+<div class="step"><b>完成!</b><p>回到应用,面板显示「已连接」后点「导出 ChatGPT」试试。
+ChatGPT 的导出会发确认邮件,点邮件里的下载链接即可(下载后自动入库);DeepSeek 直接下载、全自动。</p></div>
 <script>
-document.getElementById('api-base').textContent = location.origin + '/api';
 function copyText(el) {{
   navigator.clipboard.writeText(el.textContent).then(() => {{
     el.classList.add('copied');
@@ -364,7 +357,33 @@ def create_sync_request(payload: ExtensionSyncCreateRequest) -> ExtensionSyncReq
     return _extension_request_item(row)
 
 
-@router.get("/extension/tasks", response_model=ExtensionTaskResponse)
+# 导出自动化模型(当前方向):扩展在平台页面上自动完成"打开导出入口 → 点击导出"。
+# 免 token:这些接口只暴露"用户想导出哪个平台"这一事实,后端仅监听本机。
+# ZIP 落地后由下载目录监听自动入库,形成闭环。
+
+@router.get("/extension/export-tasks", response_model=ExtensionTaskResponse)
+def extension_export_tasks(platform: str = Query(min_length=1)) -> ExtensionTaskResponse:
+    normalized = platform.strip().lower()
+    with transaction() as connection:
+        expire_stale_extension_requests(connection)
+        row = next_pending_extension_request(connection, platform=normalized)
+    return ExtensionTaskResponse(task=_extension_request_item(row) if row else None, cursor=None)
+
+
+@router.post("/extension/export-tasks/{request_id}/status", response_model=ExtensionSyncRequestItem)
+def set_export_task_status(request_id: int, payload: ExtensionFinishRequest) -> ExtensionSyncRequestItem:
+    if payload.status not in {"running", "done", "failed"}:
+        raise HTTPException(status_code=400, detail="status 必须是 running、done 或 failed")
+    with transaction() as connection:
+        row = get_extension_sync_request(connection, request_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="导出任务不存在")
+        update_extension_sync_request(connection, request_id, status=payload.status, error_message=payload.error_message)
+        row = get_extension_sync_request(connection, request_id)
+    return _extension_request_item(row)
+
+
+@advanced_router.get("/extension/tasks", response_model=ExtensionTaskResponse)
 def extension_tasks(
     platform: str = Query(min_length=1),
     x_aimem_token: str | None = Header(default=None),
@@ -377,7 +396,7 @@ def extension_tasks(
     return ExtensionTaskResponse(task=_extension_request_item(row) if row else None, cursor=cursor)
 
 
-@router.post("/extension/tasks/{request_id}/claim", response_model=ExtensionSyncRequestItem)
+@advanced_router.post("/extension/tasks/{request_id}/claim", response_model=ExtensionSyncRequestItem)
 def claim_extension_task(request_id: int, x_aimem_token: str | None = Header(default=None)) -> ExtensionSyncRequestItem:
     _require_extension_token(x_aimem_token)
     with transaction() as connection:
@@ -389,7 +408,7 @@ def claim_extension_task(request_id: int, x_aimem_token: str | None = Header(def
     return _extension_request_item(row)
 
 
-@router.post("/extension/ingest", response_model=ExtensionIngestResponse)
+@advanced_router.post("/extension/ingest", response_model=ExtensionIngestResponse)
 def extension_ingest(payload: ExtensionIngestRequest, x_aimem_token: str | None = Header(default=None)) -> ExtensionIngestResponse:
     _require_extension_token(x_aimem_token)
     platform = payload.platform.strip().lower()
@@ -455,7 +474,7 @@ def extension_ingest(payload: ExtensionIngestRequest, x_aimem_token: str | None 
     return ExtensionIngestResponse(imported=imported, skipped=skipped, errors=errors)
 
 
-@router.post("/extension/tasks/{request_id}/finish", response_model=ExtensionSyncRequestItem)
+@advanced_router.post("/extension/tasks/{request_id}/finish", response_model=ExtensionSyncRequestItem)
 def finish_extension_task(
     request_id: int,
     payload: ExtensionFinishRequest,

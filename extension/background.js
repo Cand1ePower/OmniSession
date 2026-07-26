@@ -1,12 +1,13 @@
-// 后台 service worker:作为 content script 与本地后端之间的代理。
-// content script 受页面 CORS 限制不能直接访问 127.0.0.1,
-// 而 service worker 的 fetch 走 host_permissions,不受页面 CORS 约束。
+// 后台 service worker:
+// 1. 作为 content script 与本地后端之间的代理(content script 受页面 CORS 限制,
+//    service worker 的 fetch 走 host_permissions,不受页面 CORS 约束)。
+// 2. 自动发现后端端口 + 定时心跳,让应用知道扩展"已安装且活着"。
+// 新模型免配对:扩展不回传任何对话数据,只读取"用户想导出哪个平台"并回报执行状态。
 
 async function getConfig() {
-  const stored = await chrome.storage.local.get(['apiBase', 'token'])
+  const stored = await chrome.storage.local.get(['apiBase'])
   return {
     apiBase: (stored.apiBase || 'http://127.0.0.1:8000/api').replace(/\/$/, ''),
-    token: stored.token || '',
   }
 }
 
@@ -37,36 +38,11 @@ async function discoverBackend() {
   return null
 }
 
-// 心跳:让应用知道扩展"已安装且活着"(免 token,只上报版本号)。
-async function sendHeartbeat() {
-  const apiBase = await discoverBackend()
-  if (!apiBase) return
-  try {
-    await fetch(`${apiBase}/extension/heartbeat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ version: chrome.runtime.getManifest().version }),
-    })
-  } catch {
-    // 后端不在线:下个周期再试
-  }
-}
-
-chrome.alarms.create('heartbeat', { periodInMinutes: 5 })
-chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === 'heartbeat') void sendHeartbeat()
-})
-chrome.runtime.onStartup?.addListener(() => void sendHeartbeat())
-chrome.runtime.onInstalled?.addListener(() => void sendHeartbeat())
-void sendHeartbeat() // service worker 每次被唤醒都补一次
-
 async function backendFetch(path, options = {}) {
-  const config = await getConfig()
-  const headers = { 'Content-Type': 'application/json' }
-  if (config.token) headers['X-AIMem-Token'] = config.token
-  const response = await fetch(`${config.apiBase}${path}`, {
+  const apiBase = (await discoverBackend()) || (await getConfig()).apiBase
+  const response = await fetch(`${apiBase}${path}`, {
     method: options.method || 'GET',
-    headers,
+    headers: { 'Content-Type': 'application/json' },
     body: options.body ? JSON.stringify(options.body) : undefined,
   })
   const text = await response.text()
@@ -79,6 +55,30 @@ async function backendFetch(path, options = {}) {
   return { ok: response.ok, status: response.status, data }
 }
 
+// 心跳:上报版本号,应用面板据此显示"已连接/未检测到"。
+async function sendHeartbeat() {
+  const apiBase = await discoverBackend()
+  if (!apiBase) return false
+  try {
+    await fetch(`${apiBase}/extension/heartbeat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version: chrome.runtime.getManifest().version }),
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+chrome.alarms.create('heartbeat', { periodInMinutes: 5 })
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === 'heartbeat') void sendHeartbeat()
+})
+chrome.runtime.onStartup?.addListener(() => void sendHeartbeat())
+chrome.runtime.onInstalled?.addListener(() => void sendHeartbeat())
+void sendHeartbeat() // service worker 每次被唤醒都补一次
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message && message.type === 'backend') {
     backendFetch(message.path, { method: message.method, body: message.body })
@@ -86,12 +86,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       .catch((error) => sendResponse({ ok: false, status: 0, data: { detail: String(error) } }))
     return true // 异步响应
   }
-  if (message && message.type === 'get-config') {
-    getConfig().then(sendResponse)
+  if (message && message.type === 'heartbeat') {
+    sendHeartbeat().then((ok) => sendResponse({ ok }))
     return true
   }
-  if (message && message.type === 'heartbeat') {
-    sendHeartbeat().then(() => sendResponse({ ok: true }))
+  if (message && message.type === 'get-config') {
+    getConfig().then(sendResponse)
     return true
   }
   return false

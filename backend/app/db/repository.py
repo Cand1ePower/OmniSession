@@ -2293,8 +2293,25 @@ def record_extension_heartbeat(connection: sqlite3.Connection, *, version: str) 
     )
 
 
+def expire_stale_extension_requests(connection: sqlite3.Connection, *, max_age_minutes: int = 30) -> int:
+    """把超时未完成的任务标记失败,避免"一直拉取中/执行中"卡死后续登记。"""
+    cursor = connection.execute(
+        """
+        UPDATE extension_sync_requests
+        SET status = 'failed',
+            error_message = COALESCE(error_message, '超时未完成,已自动标记失败(浏览器可能未打开或扩展未安装)'),
+            updated_at = CURRENT_TIMESTAMP
+        WHERE status IN ('pending', 'running')
+            AND updated_at < datetime('now', ?)
+        """,
+        (f"-{max_age_minutes} minutes",),
+    )
+    return cursor.rowcount
+
+
 def create_extension_sync_request(connection: sqlite3.Connection, *, platform: str) -> sqlite3.Row:
     """登记同步任务;同平台已有 pending/running 的直接复用,避免重复排队。"""
+    expire_stale_extension_requests(connection)
     existing = connection.execute(
         "SELECT * FROM extension_sync_requests WHERE platform = ? AND status IN ('pending', 'running') ORDER BY id LIMIT 1",
         (platform,),

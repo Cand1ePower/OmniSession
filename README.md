@@ -27,7 +27,7 @@
 - **启动自动重扫**：应用启动时及之后每 5 分钟，按目录指纹增量重扫 Codex / Claude Code 会话目录（没变化不扫）；`AIMEM_AUTO_RESCAN=0` 关闭，`AIMEM_AUTO_RESCAN_INTERVAL` 调周期。
 - **下载目录监听**：每 60 秒检查下载目录（默认 `~/Downloads`，`AIMEM_DOWNLOAD_DIR` 可改），自动识别并导入新落地的 ChatGPT / Google Takeout / DeepSeek 导出包；应用启动前已存在的文件不会被自动导入；`AIMEM_DOWNLOAD_WATCH=0` 关闭。
 - **每来源同步状态**：导入页每个来源显示「上次同步 X 天前 / 从未同步」和已存对话数。
-- **浏览器扩展按需拉取（ChatGPT 先行）**：装好 `extension/` 目录的 MV3 扩展并配对后，应用里点「同步 ChatGPT」即可按 `update_time` 游标增量拉取新对话（只读、限速、用户触发），无需再手动导出。安装与验证见 `extension/README.md`。
+- **浏览器扩展一键导出（ChatGPT / DeepSeek）**：装好 `extension/` 目录的 MV3 扩展（免配对，自动探测应用端口）后，应用里点「导出」，扩展会在平台页面自动完成导出点击；导出包下载落地即被自动导入。ChatGPT 需点一次平台确认邮件里的下载链接，DeepSeek 全自动。安装与验证见 `extension/README.md`。
 
 复盘（回顾 → 报告）：纯 SQL 统计生成日报 / 周报 / 月报——平台环比、每日节奏、活跃时段热力图、高频主题词、亮点对话、话题变化；设置里可开「每周自动生成周报」；配置了 LLM key 时报告末尾追加可选的 AI 叙事总结（失败不影响统计主体）。
 
@@ -97,7 +97,7 @@ The desktop app expects the backend at `http://127.0.0.1:8000/api`. Override wit
 - `GET /api/health`、`GET /api/debug/logs`
 - `POST /api/imports/chatgpt` / `gemini` / `deepseek`、`POST /api/imports/codex/scan`、`POST /api/imports/claude-code/scan`、`GET /api/imports/{task_id}`
 - `GET /api/sources/status`(每来源同步状态)、`GET /api/imports/auto-rescan/status`、`GET /api/downloads/watch/status`
-- 扩展配对与同步:`POST /api/extension/token`、`GET /api/extension/status`、`POST /api/extension/sync-requests`;扩展侧(需 `X-AIMem-Token`):`GET /api/extension/tasks`、`POST /api/extension/tasks/{id}/claim`、`POST /api/extension/ingest`、`POST /api/extension/tasks/{id}/finish`
+- 扩展(免 token):`GET /api/extension/status`、`POST /api/extension/heartbeat`、`GET /api/extension/install-guide`、`POST /api/extension/sync-requests`、`GET /api/extension/export-tasks`、`POST /api/extension/export-tasks/{id}/status`
 - `GET /api/conversations`、`GET /api/conversations/page`、`GET /api/conversations/{id}`、`PATCH /api/conversations/{id}`、`PATCH /api/conversations/{id}/project`、`DELETE /api/conversations/{id}`、`DELETE /api/conversations?source=...`、`POST /api/conversations/delete`
 - `GET /api/search`、`GET /api/search/enhanced`
 - `GET /api/dashboard`、`GET /api/timeline`、`GET /api/reports`、`POST /api/reports/generate`、`GET /api/reports/{id}/markdown`
@@ -112,6 +112,7 @@ The desktop app expects the backend at `http://127.0.0.1:8000/api`. Override wit
 - `POST /api/analysis/enqueue`、`GET /api/analysis/jobs`、`GET /api/analysis-queue`、analysis jobs / queue / worker 全套控制接口、`GET/PATCH /api/analysis/{conversation_id}`
 - `GET /api/todos`、`PATCH /api/todos/{id}`、`GET /api/knowledge`、`GET /api/prompts`
 - `GET /api/semantic/index`、`POST /api/semantic/index/rebuild`、`GET /api/semantic/search`、`GET /api/semantic/similar/{id}`
+- 旧扩展拉取模型(已弃用):`POST /api/extension/token`、`GET /api/extension/tasks`、claim / ingest / finish
 - `GET /api/exports/todos/markdown`、`GET /api/exports/knowledge/markdown`
 
 ## Tests
