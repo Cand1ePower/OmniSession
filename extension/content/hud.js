@@ -19,7 +19,7 @@ const AIMemHud = (() => {
     root.innerHTML = `
       <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
         <span id="aimem-hud-dot" style="width:8px;height:8px;border-radius:99px;background:#c4a27a;flex:none"></span>
-        <b style="font-size:13px">AI 对话记忆 · 自动导出</b>
+        <b style="font-size:13px">OmniSession · 自动导出</b>
         <span id="aimem-hud-close" style="margin-left:auto;cursor:pointer;opacity:.55;padding:0 4px">✕</span>
       </div>
       <div id="aimem-hud-steps"></div>

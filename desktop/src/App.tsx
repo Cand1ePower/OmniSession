@@ -449,7 +449,6 @@ function App() {
   const [sort, setSort] = useState('activity_desc')
   const [trendMode, setTrendMode] = useState<'7d' | '30d' | '12m'>('7d')
   const [timelineGrain, setTimelineGrain] = useState<'day' | 'week' | 'month'>('day')
-  const [activeProvider, setActiveProvider] = useState<ProviderKind>('chatgpt')
   const [task, setTask] = useState<ImportTask | null>(null)
   const [loading, setLoading] = useState(false)
   const [loadingDetail, setLoadingDetail] = useState(false)
@@ -1034,13 +1033,15 @@ function App() {
             <IconBrand />
           </div>
           <div className="brand-copy">
-            <p className="eyebrow">Local Memory</p>
-            <h1>AI 对话记忆</h1>
+            <p className="eyebrow">Local-first</p>
+            <h1>
+              OmniSession
+              <span
+                className={`health-dot health-${health}`}
+                title={health === 'checking' ? '正在检查后端…' : health === 'ok' ? '后端已连接' : '后端离线'}
+              />
+            </h1>
           </div>
-        </div>
-        <div className={`health health-${health}`}>
-          <span />
-          {health === 'checking' ? '检查后端' : health === 'ok' ? '后端已连接' : '后端离线'}
         </div>
         <div className="nav-scroll">
           <nav className="nav-tabs">
@@ -1173,7 +1174,6 @@ function App() {
 
         {view === 'import' && (
           <ImportView
-            activeProvider={activeProvider}
             importingKind={importingKind}
             health={health}
             syncStatus={sourceStatus}
@@ -1182,11 +1182,9 @@ function App() {
             requestingSync={requestingSync}
             onRequestSync={(platform, url) => void requestExtensionSync(platform, url)}
             onOpenInstallGuide={openInstallGuide}
-            appSettings={appSettings}
             backupInfo={backupInfo}
             restoringBackup={restoringBackup}
             exportingBackup={exportingBackup}
-            onActive={setActiveProvider}
             onUpload={uploadExport}
             onScan={scanLocalLogs}
             onExportBackup={() => void exportBackup()}
@@ -1823,6 +1821,7 @@ function SettingsView({
   const [projectRuleDrafts, setProjectRuleDrafts] = useState<ProjectRule[]>([])
   const [overwriteTags, setOverwriteTags] = useState(false)
   const [overwriteProject, setOverwriteProject] = useState(false)
+  const [showDebug, setShowDebug] = useState(false)
   const [privacyLocalFirst, setPrivacyLocalFirst] = useState(true)
   const [backupReminderEnabled, setBackupReminderEnabled] = useState(true)
   const [autoWeeklyReport, setAutoWeeklyReport] = useState(false)
@@ -1894,11 +1893,7 @@ function SettingsView({
                 <span>每周自动生成周报</span>
               </label>
             </div>
-            <div className="settings-readout">
-              <span>数据库：{appSettings?.database_path ?? '未知'}</span>
-              <span>远程 API：{privacyLocalFirst ? '仅在手动配置模型后使用' : '允许按配置调用'}</span>
-              <span>备份提示：{backupReminderEnabled ? '开启' : '关闭'}</span>
-            </div>
+            <p className="muted">数据库：{appSettings?.database_path ?? '未知'}</p>
           </div>
         </Panel>
         <Panel
@@ -2074,23 +2069,34 @@ function SettingsView({
         title="调试信息"
         action={
           <div className="panel-actions">
-            <button className="secondary compact-button" type="button" onClick={onRefreshDebug}>
-              刷新
-            </button>
-            <button className="secondary compact-button" type="button" onClick={() => copyDebugSnapshot(debugSnapshot)}>
-              复制
+            {showDebug && (
+              <>
+                <button className="secondary compact-button" type="button" onClick={onRefreshDebug}>
+                  刷新
+                </button>
+                <button className="secondary compact-button" type="button" onClick={() => copyDebugSnapshot(debugSnapshot)}>
+                  复制
+                </button>
+              </>
+            )}
+            <button className="secondary compact-button" type="button" onClick={() => setShowDebug((current) => !current)}>
+              {showDebug ? '收起' : '展开'}
             </button>
           </div>
         }
       >
-        {debugSnapshot ? (
+        {!showDebug ? (
+          <p className="muted">
+            最近导入 / 分析 / 错误日志，排查问题时再展开即可。
+            {debugSnapshot && debugSnapshot.errors.length > 0 && (
+              <em className="ext-offline">（有 {debugSnapshot.errors.length} 条最近错误）</em>
+            )}
+          </p>
+        ) : debugSnapshot ? (
           <>
             <div className="settings-readout">
               <span>生成时间：{formatDate(debugSnapshot.generated_at)}</span>
               <span>数据库：{debugSnapshot.database_path}</span>
-              <span>
-                语义索引：{debugSnapshot.embedding_index.indexed_conversations} / {debugSnapshot.embedding_index.total_conversations}
-              </span>
               <span>最近错误：{debugSnapshot.errors.length}</span>
             </div>
             {debugSnapshot.errors.length ? (
@@ -2105,7 +2111,7 @@ function SettingsView({
             </div>
           </>
         ) : (
-          <EmptyState title="调试信息未加载" body="点击刷新后会读取最近导入、分析、LLM 调用、错误和语义索引状态。" />
+          <EmptyState title="调试信息未加载" body="点击刷新后会读取最近导入、分析和错误日志。" />
         )}
       </Panel>
     </section>
@@ -2204,7 +2210,6 @@ function ReportsView({
 }
 
 function ImportView({
-  activeProvider,
   importingKind,
   health,
   syncStatus,
@@ -2213,17 +2218,14 @@ function ImportView({
   requestingSync,
   onRequestSync,
   onOpenInstallGuide,
-  appSettings,
   backupInfo,
   restoringBackup,
   exportingBackup,
-  onActive,
   onUpload,
   onScan,
   onExportBackup,
   onRestore,
 }: {
-  activeProvider: ProviderKind
   importingKind: ProviderKind | null
   health: 'checking' | 'ok' | 'offline'
   syncStatus: SourceSyncStatus[]
@@ -2232,206 +2234,150 @@ function ImportView({
   requestingSync: string | null
   onRequestSync: (platform: string, url: string) => void
   onOpenInstallGuide: () => void
-  appSettings: AppSettings | null
   backupInfo: BackupInfo | null
   restoringBackup: boolean
   exportingBackup: boolean
-  onActive: (kind: ProviderKind) => void
   onUpload: (file: File, provider: Provider) => void
   onScan: (provider: Provider) => void
   onExportBackup: () => void
   onRestore: (file: File) => void
 }) {
+  const recentTasks = (extensionStatus?.requests ?? []).slice(0, 3)
+  const recentAutoImports = (downloadWatch?.recent ?? []).filter((item) => item.status !== 'baseline').slice(0, 3)
   return (
     <section className="page-grid">
       <header className="page-header">
         <div>
-          <p className="eyebrow">导入与备份</p>
-          <h2>把散落的 AI 对话放进统一模型</h2>
+          <p className="eyebrow">数据进出</p>
+          <h2>导入与备份</h2>
         </div>
-        <button className="primary" type="button" disabled={exportingBackup} onClick={onExportBackup}>
-          {exportingBackup ? '导出中...' : '导出备份'}
-        </button>
       </header>
-      <div className="import-grid">
-        {providers.map((item) => {
-          const sync = syncStatus.find((status) => status.kind === item.sourceKind)
-          return (
-          <article className={`import-card ${item.kind === activeProvider ? 'active' : ''}`} key={item.kind}>
-            <header>
-              <span className="status-pill">{item.scanEndpoint ? '本机扫描' : '文件导入'}</span>
-              <h3>{item.name}</h3>
-              <p>{item.description}</p>
-              <small className={`sync-hint ${sync?.last_sync_at ? '' : 'never'}`}>
-                {formatSyncAge(sync)}
-                {sync?.conversation_count ? `，已存 ${sync.conversation_count} 场` : ''}
-              </small>
-            </header>
-            {item.exportUrl && (
-              <a className="secondary" href={item.exportUrl} target="_blank" rel="noreferrer">
-                {item.actionLabel}
-              </a>
-            )}
-            {item.endpoint && (
-              <label className="upload">
-                <input
-                  type="file"
-                  accept={item.accept}
-                  disabled={health !== 'ok' || Boolean(importingKind)}
-                  onChange={(event) => {
-                    const file = event.target.files?.[0]
-                    if (file) onUpload(file, item)
-                    event.currentTarget.value = ''
-                  }}
-                  onClick={() => onActive(item.kind)}
-                />
-                <span>{importingKind === item.kind ? '导入中...' : '选择或拖入文件'}</span>
-                <small>{item.fileHint}</small>
-              </label>
-            )}
-            {item.scanEndpoint && (
-              <button
-                className="primary"
-                type="button"
-                disabled={health !== 'ok' || Boolean(importingKind)}
-                onClick={() => {
-                  onActive(item.kind)
-                  onScan(item)
-                }}
-              >
-                {importingKind === item.kind ? '扫描中...' : item.actionLabel}
-              </button>
-            )}
-          </article>
-          )
-        })}
-      </div>
+
       <Panel
-        title="浏览器扩展 · 一键导出"
+        title="一键导出（推荐）"
         action={
-          <button className="secondary compact-button" type="button" onClick={onOpenInstallGuide}>
-            安装引导
-          </button>
+          <span
+            className={`ext-badge ${extensionStatus?.online ? 'on' : 'off'}`}
+            title={extensionStatus?.last_seen_at ? `最近心跳：${formatDate(extensionStatus.last_seen_at)}` : '扩展从未连接过'}
+          >
+            {extensionStatus?.online ? '● 扩展已连接' : '○ 扩展未连接'}
+          </span>
         }
       >
-        <div className="settings-readout">
-          <span>
-            扩展状态：
-            {extensionStatus?.online ? (
-              <em className="ext-online">已连接{extensionStatus.extension_version ? ` v${extensionStatus.extension_version}` : ''}</em>
-            ) : (
-              <em className="ext-offline">未检测到（未安装或浏览器未打开）</em>
-            )}
-          </span>
-          {extensionStatus?.last_seen_at && <span>最近心跳：{formatDate(extensionStatus.last_seen_at)}</span>}
-        </div>
         <p className="muted">
-          扩展会在平台页面自动完成导出操作（右下角有实时进度悬浮窗），你只需要保持登录。ChatGPT 触发后平台发邮件（点邮件里的下载链接）；DeepSeek
-          直接下载全自动；Gemini 会自动在 Takeout 只勾选 Gemini，你点一下「下一步」即可。导出包落到下载目录后自动导入。
+          点平台按钮，浏览器扩展会自动完成官方导出；文件下载完成后自动入库。ChatGPT / Claude 需点一次平台邮件里的下载链接，DeepSeek 全自动。
         </p>
         <div className="panel-actions">
-          <button
-            className="primary compact-button"
-            type="button"
-            disabled={requestingSync !== null}
-            onClick={() => onRequestSync('chatgpt', 'https://chatgpt.com/')}
-          >
-            {requestingSync === 'chatgpt' ? '登记中...' : '导出 ChatGPT'}
+          <button className="primary compact-button" type="button" disabled={requestingSync !== null} onClick={() => onRequestSync('chatgpt', 'https://chatgpt.com/')}>
+            {requestingSync === 'chatgpt' ? '登记中…' : '导出 ChatGPT'}
           </button>
-          <button
-            className="primary compact-button"
-            type="button"
-            disabled={requestingSync !== null}
-            onClick={() => onRequestSync('deepseek', 'https://chat.deepseek.com/')}
-          >
-            {requestingSync === 'deepseek' ? '登记中...' : '导出 DeepSeek'}
+          <button className="primary compact-button" type="button" disabled={requestingSync !== null} onClick={() => onRequestSync('claude', 'https://claude.ai/settings/data-privacy-controls')}>
+            {requestingSync === 'claude' ? '登记中…' : '导出 Claude'}
           </button>
-          <button
-            className="primary compact-button"
-            type="button"
-            disabled={requestingSync !== null}
-            onClick={() => onRequestSync('claude', 'https://claude.ai/settings/data-privacy-controls')}
-          >
-            {requestingSync === 'claude' ? '登记中...' : '导出 Claude'}
+          <button className="primary compact-button" type="button" disabled={requestingSync !== null} onClick={() => onRequestSync('deepseek', 'https://chat.deepseek.com/')}>
+            {requestingSync === 'deepseek' ? '登记中…' : '导出 DeepSeek'}
           </button>
-          <button
-            className="primary compact-button"
-            type="button"
-            disabled={requestingSync !== null}
-            onClick={() => onRequestSync('gemini', 'https://takeout.google.com/settings/takeout')}
-            title="自动在 Takeout 页面选中 我的活动 → 仅 Gemini Apps,勾好后你只需点「下一步」"
-          >
-            {requestingSync === 'gemini' ? '登记中...' : '导出 Gemini'}
+          <button className="primary compact-button" type="button" disabled={requestingSync !== null} onClick={() => onRequestSync('gemini', 'https://takeout.google.com/settings/takeout')}>
+            {requestingSync === 'gemini' ? '登记中…' : '导出 Gemini'}
           </button>
         </div>
-        {extensionStatus?.requests.length ? (
+        {!extensionStatus?.online && (
+          <p className="muted">
+            还没装扩展？
+            <button className="linklike" type="button" onClick={onOpenInstallGuide}>
+              打开安装引导（约 1 分钟，免配对）
+            </button>
+          </p>
+        )}
+        {recentTasks.length > 0 && (
           <div className="watch-list">
-            {extensionStatus.requests.map((item) => (
+            {recentTasks.map((item) => (
               <div className="watch-row" key={item.id}>
                 <span className={`status-pill watch-${item.status === 'done' ? 'imported' : item.status === 'failed' ? 'failed' : 'pending'}`}>
                   {extensionRequestStatusName(item.status)}
                 </span>
-                <strong>
-                  #{item.id} {sourceName(item.platform)}
-                </strong>
+                <strong>{sourceName(item.platform)}</strong>
                 <small>
-                  {item.error_message ? item.error_message.slice(0, 60) : ''}
+                  {item.error_message ? item.error_message.slice(0, 48) : ''}
                   {item.updated_at ? ` · ${formatDate(item.updated_at)}` : ''}
                 </small>
               </div>
             ))}
           </div>
-        ) : (
-          <p className="muted">还没有导出任务。点上面的按钮登记一个试试。</p>
         )}
       </Panel>
-      <Panel title="下载目录监听">
-        {downloadWatch ? (
-          <>
-            <div className="settings-readout">
-              <span>
-                状态：
-                {downloadWatch.enabled
-                  ? downloadWatch.running
-                    ? '监听中'
-                    : '已启用（线程未运行）'
-                  : '已关闭（设 AIMEM_DOWNLOAD_WATCH=1 开启）'}
-              </span>
-              <span>目录：{downloadWatch.directory}</span>
-              <span>检查间隔：{downloadWatch.interval_seconds} 秒</span>
-              <span>最近检查：{downloadWatch.last_checked_at ? formatDate(downloadWatch.last_checked_at) : '尚未检查'}</span>
-            </div>
-            <p className="muted">
-              在 ChatGPT / Gemini / DeepSeek 网页端点完导出后，下载目录里新出现的导出包会被自动识别并导入；应用启动前就存在的文件不会被自动导入。
-            </p>
-            {downloadWatch.recent.length ? (
-              <div className="watch-list">
-                {downloadWatch.recent.map((item) => (
-                  <div className="watch-row" key={item.path}>
-                    <span className={`status-pill watch-${item.status}`}>{watchStatusName(item.status)}</span>
-                    <strong>{item.file_name}</strong>
-                    <small>
-                      {sourceName(item.detected_kind)}
-                      {item.updated_at ? ` · ${formatDate(item.updated_at)}` : ''}
-                    </small>
-                  </div>
-                ))}
+
+      <Panel title="手动导入">
+        <div className="import-grid">
+          {providers.map((item) => {
+            const sync = syncStatus.find((status) => status.kind === item.sourceKind)
+            return (
+              <article className="import-card" key={item.kind}>
+                <div className="import-card-info">
+                  <h3>{item.name}</h3>
+                  <small className={`sync-hint ${sync?.last_sync_at ? '' : 'never'}`}>
+                    {formatSyncAge(sync)}
+                    {sync?.conversation_count ? `，已存 ${sync.conversation_count} 场` : ''}
+                  </small>
+                </div>
+                {item.endpoint ? (
+                  <label className="upload-button">
+                    <input
+                      type="file"
+                      accept={item.accept}
+                      disabled={health !== 'ok' || Boolean(importingKind)}
+                      onChange={(event) => {
+                        const file = event.target.files?.[0]
+                        if (file) onUpload(file, item)
+                        event.currentTarget.value = ''
+                      }}
+                    />
+                    <span className="secondary compact-button">{importingKind === item.kind ? '导入中…' : '选择文件'}</span>
+                  </label>
+                ) : (
+                  <button
+                    className="secondary compact-button"
+                    type="button"
+                    disabled={health !== 'ok' || Boolean(importingKind)}
+                    onClick={() => onScan(item)}
+                  >
+                    {importingKind === item.kind ? '扫描中…' : '扫描本机'}
+                  </button>
+                )}
+              </article>
+            )
+          })}
+        </div>
+        <p className="muted">
+          Codex 与 Claude Code 每 5 分钟自动扫描本机目录；网页平台的导出包只要落到下载目录（{downloadWatch?.directory ?? '~/Downloads'}）就会被自动导入。
+        </p>
+        {recentAutoImports.length > 0 && (
+          <div className="watch-list">
+            {recentAutoImports.map((item) => (
+              <div className="watch-row" key={item.path}>
+                <span className={`status-pill watch-${item.status}`}>{watchStatusName(item.status)}</span>
+                <strong>{item.file_name}</strong>
+                <small>
+                  {sourceName(item.detected_kind)}
+                  {item.updated_at ? ` · ${formatDate(item.updated_at)}` : ''}
+                </small>
               </div>
-            ) : (
-              <p className="muted">还没有发现过导出包。</p>
-            )}
-          </>
-        ) : (
-          <p className="muted">监听状态未加载。</p>
+            ))}
+          </div>
         )}
       </Panel>
-      <Panel title="数据与备份">
-        <div className="settings-readout">
-          <span>数据库：{appSettings?.database_path ?? backupInfo?.database_path ?? '未知'}</span>
-          <span>状态：{backupInfo?.database_exists ? '已创建' : '未创建'}</span>
-          <span>大小：{formatBytes(backupInfo?.database_size_bytes ?? 0)}</span>
-          <span>最近备份：{backupInfo?.latest_backup_at ? formatDate(backupInfo.latest_backup_at) : '暂无记录'}</span>
-          <span>隐私：{appSettings?.privacy_local_first ? '本地优先' : '未配置'}</span>
+
+      <Panel
+        title="备份"
+        action={
+          <button className="primary compact-button" type="button" disabled={exportingBackup} onClick={onExportBackup}>
+            {exportingBackup ? '导出中…' : '导出备份'}
+          </button>
+        }
+      >
+        <div className="subhead-line">
+          <span>最近备份：{backupInfo?.latest_backup_at ? formatDate(backupInfo.latest_backup_at) : '暂无'}</span>
+          <span>数据库大小：{formatBytes(backupInfo?.database_size_bytes ?? 0)}</span>
         </div>
         <label className="upload">
           <input
@@ -2444,8 +2390,8 @@ function ImportView({
               event.currentTarget.value = ''
             }}
           />
-          <span>{restoringBackup ? '恢复中...' : '选择备份 ZIP 恢复'}</span>
-          <small>恢复会用备份里的 conversations.sqlite3 覆盖当前本地数据库。</small>
+          <span>{restoringBackup ? '恢复中…' : '选择备份 ZIP 恢复'}</span>
+          <small>恢复会用备份覆盖当前本地数据库。</small>
         </label>
       </Panel>
     </section>

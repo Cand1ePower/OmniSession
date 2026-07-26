@@ -1,4 +1,7 @@
-const { app, BrowserWindow, shell } = require('electron')
+const { app, BrowserWindow, Menu, shell } = require('electron')
+
+// 去掉 File / Edit / View 应用菜单栏(快捷键如 Ctrl+C/V、F11 仍由系统处理)。
+Menu.setApplicationMenu(null)
 const { spawn } = require('node:child_process')
 const path = require('node:path')
 const fs = require('node:fs')

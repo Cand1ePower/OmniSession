@@ -326,7 +326,7 @@ def extension_install_guide() -> Response:
     extension_dir = Path(__file__).resolve().parents[3] / "extension"
     dir_display = str(extension_dir) if extension_dir.exists() else "(仓库 extension/ 目录)"
     html = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<title>安装 AI 对话记忆 Sync 扩展</title>
+<title>安装 OmniSession Sync 扩展</title>
 <style>
 body{{max-width:640px;margin:40px auto;padding:0 20px;font-family:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:#1a1a1a;line-height:1.7}}
 h1{{font-size:20px}} .step{{margin:18px 0;padding:14px 16px;border:1px solid #ddd;border-radius:10px}}

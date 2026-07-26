@@ -6,7 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    app_name: str = "AI Conversation Memory"
+    app_name: str = "OmniSession"
     database_path: Path = Field(default=Path("data/conversations.sqlite3"))
     cors_origins: list[str] = Field(
         default_factory=lambda: [

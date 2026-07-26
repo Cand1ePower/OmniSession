@@ -16,7 +16,7 @@
   }
 
   function log(...args) {
-    console.info('[AI 对话记忆 Sync]', ...args)
+    console.info('[OmniSession Sync]', ...args)
   }
 
   // ---------- 方式一:内部导出接口 ----------
@@ -160,7 +160,7 @@
         await runExport(response.data.task)
       }
     } catch (error) {
-      console.debug('[AI 对话记忆 Sync] 空转:', error)
+      console.debug('[OmniSession Sync] 空转:', error)
     } finally {
       running = false
     }

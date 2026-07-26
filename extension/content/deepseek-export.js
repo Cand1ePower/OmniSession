@@ -15,7 +15,7 @@
   }
 
   function log(...args) {
-    console.info('[AI 对话记忆 Sync]', ...args)
+    console.info('[OmniSession Sync]', ...args)
   }
 
   // 侧栏底部的头像入口:img 或圆形元素,位于视口左侧下半部。
@@ -118,7 +118,7 @@
         await runExport(response.data.task)
       }
     } catch (error) {
-      console.debug('[AI 对话记忆 Sync] 空转:', error)
+      console.debug('[OmniSession Sync] 空转:', error)
     } finally {
       running = false
     }

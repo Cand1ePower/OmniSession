@@ -9,7 +9,7 @@ async function check() {
   setStatus('探测本机应用中…')
   const beat = await chrome.runtime.sendMessage({ type: 'heartbeat' })
   if (!beat || !beat.ok) {
-    setStatus('没找到应用后端：请先启动 AI 对话记忆应用。', 'err')
+    setStatus('没找到应用后端：请先启动 OmniSession 应用。', 'err')
     return
   }
   const config = await chrome.runtime.sendMessage({ type: 'get-config' })

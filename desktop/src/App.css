@@ -920,6 +920,80 @@ select:disabled {
     transform 160ms var(--ease);
 }
 
+/* 手动导入卡片:一行式「名称+同步状态 | 操作按钮」 */
+.import-card {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.import-card-info {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.import-card-info h3 {
+  font-size: 14px;
+  font-weight: 550;
+  letter-spacing: -0.01em;
+}
+
+.upload-button {
+  position: relative;
+  display: inline-flex;
+}
+
+.upload-button input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.upload-button input:disabled {
+  cursor: default;
+}
+
+.ext-badge {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ext-badge.on {
+  color: var(--ok);
+}
+
+.ext-badge.off {
+  color: var(--warn);
+}
+
+.health-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-left: 8px;
+  border-radius: 999px;
+  background: var(--faint);
+  vertical-align: middle;
+  cursor: help;
+}
+
+.health-dot.health-ok {
+  background: var(--ok);
+  box-shadow: 0 0 6px rgba(125, 155, 132, 0.6);
+}
+
+.health-dot.health-checking {
+  background: var(--warn);
+}
+
+.health-dot.health-offline {
+  background: var(--danger);
+  box-shadow: 0 0 6px rgba(196, 136, 136, 0.6);
+}
+
 .conversation-card:hover,
 .import-card:hover{
   border-color: var(--line-strong);

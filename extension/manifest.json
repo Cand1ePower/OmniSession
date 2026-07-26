@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "AI 对话记忆 Sync",
+  "name": "OmniSession Sync",
   "version": "0.5.0",
   "description": "在应用里点一下,自动完成 ChatGPT / DeepSeek 官方导出的页面点击;导出包下载后由本地应用自动导入。",
   "permissions": ["storage", "alarms"],
@@ -35,6 +35,6 @@
   ],
   "action": {
     "default_popup": "popup.html",
-    "default_title": "AI 对话记忆 Sync"
+    "default_title": "OmniSession Sync"
   }
 }

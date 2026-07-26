@@ -15,7 +15,7 @@
   },
   "build": {
     "appId": "local.aimemory.desktop",
-    "productName": "AI Conversation Memory",
+    "productName": "OmniSession",
     "directories": {
       "output": "release"
     },
