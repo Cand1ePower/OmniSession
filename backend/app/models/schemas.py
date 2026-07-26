@@ -509,12 +509,14 @@ class AppSettings(BaseModel):
     analysis_concurrency: int = Field(default=1, ge=1, le=10)
     privacy_local_first: bool = True
     backup_reminder_enabled: bool = True
+    auto_weekly_report: bool = False
 
 
 class AppPreferences(BaseModel):
     analysis_concurrency: int = Field(default=1, ge=1, le=10)
     privacy_local_first: bool = True
     backup_reminder_enabled: bool = True
+    auto_weekly_report: bool = False
 
 
 class ConfigValidationResponse(BaseModel):

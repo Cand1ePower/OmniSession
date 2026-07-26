@@ -257,12 +257,14 @@ type AppSettings = {
   analysis_concurrency: number
   privacy_local_first: boolean
   backup_reminder_enabled: boolean
+  auto_weekly_report: boolean
 }
 
 type AppPreferences = {
   analysis_concurrency: number
   privacy_local_first: boolean
   backup_reminder_enabled: boolean
+  auto_weekly_report: boolean
 }
 
 type BackupInfo = {
@@ -1698,6 +1700,7 @@ function SettingsView({
   const [overwriteProject, setOverwriteProject] = useState(false)
   const [privacyLocalFirst, setPrivacyLocalFirst] = useState(true)
   const [backupReminderEnabled, setBackupReminderEnabled] = useState(true)
+  const [autoWeeklyReport, setAutoWeeklyReport] = useState(false)
 
   useEffect(() => {
     setTagRuleDrafts(tagRules)
@@ -1711,6 +1714,7 @@ function SettingsView({
     if (!appSettings) return
     setPrivacyLocalFirst(appSettings.privacy_local_first ?? true)
     setBackupReminderEnabled(appSettings.backup_reminder_enabled ?? true)
+    setAutoWeeklyReport(appSettings.auto_weekly_report ?? false)
   }, [appSettings])
 
   function saveRuleDrafts() {
@@ -1729,6 +1733,7 @@ function SettingsView({
       analysis_concurrency: appSettings?.analysis_concurrency ?? 1,
       privacy_local_first: privacyLocalFirst,
       backup_reminder_enabled: backupReminderEnabled,
+      auto_weekly_report: autoWeeklyReport,
     })
   }
 
@@ -1758,6 +1763,10 @@ function SettingsView({
               <label>
                 <input type="checkbox" checked={backupReminderEnabled} onChange={(event) => setBackupReminderEnabled(event.target.checked)} />
                 <span>显示备份提醒</span>
+              </label>
+              <label>
+                <input type="checkbox" checked={autoWeeklyReport} onChange={(event) => setAutoWeeklyReport(event.target.checked)} />
+                <span>每周自动生成周报</span>
               </label>
             </div>
             <div className="settings-readout">
