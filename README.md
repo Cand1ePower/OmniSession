@@ -22,6 +22,12 @@
 
 存储：SQLite 单文件，默认路径 `data/conversations.sqlite3`。
 
+自动同步（Phase 2，默认开启）：
+
+- **启动自动重扫**：应用启动时及之后每 5 分钟，按目录指纹增量重扫 Codex / Claude Code 会话目录（没变化不扫）；`AIMEM_AUTO_RESCAN=0` 关闭，`AIMEM_AUTO_RESCAN_INTERVAL` 调周期。
+- **下载目录监听**：每 60 秒检查下载目录（默认 `~/Downloads`，`AIMEM_DOWNLOAD_DIR` 可改），自动识别并导入新落地的 ChatGPT / Google Takeout / DeepSeek 导出包；应用启动前已存在的文件不会被自动导入；`AIMEM_DOWNLOAD_WATCH=0` 关闭。
+- **每来源同步状态**：导入页每个来源显示「上次同步 X 天前 / 从未同步」和已存对话数。
+
 ## 进阶模式（默认关闭）
 
 分析队列、待办、知识沉淀、prompt 版本、语义检索等进阶后端接口默认不挂载。设置环境变量 `AIMEM_ADVANCED=1` 后重启后端即可恢复这些 API（无对应 UI）。
@@ -87,6 +93,7 @@ The desktop app expects the backend at `http://127.0.0.1:8000/api`. Override wit
 
 - `GET /api/health`、`GET /api/debug/logs`
 - `POST /api/imports/chatgpt` / `gemini` / `deepseek`、`POST /api/imports/codex/scan`、`POST /api/imports/claude-code/scan`、`GET /api/imports/{task_id}`
+- `GET /api/sources/status`(每来源同步状态)、`GET /api/imports/auto-rescan/status`、`GET /api/downloads/watch/status`
 - `GET /api/conversations`、`GET /api/conversations/page`、`GET /api/conversations/{id}`、`PATCH /api/conversations/{id}`、`PATCH /api/conversations/{id}/project`、`DELETE /api/conversations/{id}`、`DELETE /api/conversations?source=...`、`POST /api/conversations/delete`
 - `GET /api/search`、`GET /api/search/enhanced`
 - `GET /api/dashboard`、`GET /api/timeline`、`GET /api/reports`、`POST /api/reports/generate`、`GET /api/reports/{id}/markdown`

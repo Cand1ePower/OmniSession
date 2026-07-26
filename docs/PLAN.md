@@ -105,3 +105,7 @@ npm run build
 - [x] Phase 1 文档:README / desktop README 更新(2026-07-26,隐私表述修正 + API 分层列表 + desktop README 重写)
 - [x] Phase 1 验证:pytest + npm run build + 冒烟,提交 git(2026-07-26。冒烟为程序化验证:默认模式 health/search/backup 正常且 /api/todos 404,AIMEM_ADVANCED=1 时 todos/semantic/prompts 恢复 200;GUI 视角默认视图 'search' 由代码初始状态保证)
 - 2026-07-26 清单外歧义记录:① `enable_advanced` 按 pydantic 默认会映射到 AIMEM_ENABLE_ADVANCED,为符合文档用 validation_alias 固定为 AIMEM_ADVANCED;② 对话卡片与详情页顶部的 analysis_status 徽标属于已摘除的分析功能残留,一并移除;③ 原设置页备份面板里的「导出待办/知识 Markdown」链接指向进阶接口,迁移备份面板时未保留;④ `desktop/index.html` 的 `<title>` 同步改为「AI 对话记忆」。
+- [x] Phase 2 来源同步状态(2026-07-26,分支 feature/source-sync-status):`GET /api/sources/status`,导入页每来源显示「上次同步 X 天前 / 从未同步 + 已存 N 场」。详见 docs/devlog/2026-07-26-source-sync-status.md。
+- [x] Phase 2 启动自动增量重扫(2026-07-26,分支 feature/agent-auto-rescan):启动 + 每 300 秒按 mtime 指纹增量重扫 Codex/Claude Code 目录,指纹没变不扫;`AIMEM_AUTO_RESCAN=0` 关闭;状态见 `GET /api/imports/auto-rescan/status`。详见 docs/devlog/2026-07-26-agent-auto-rescan.md。
+- [x] Phase 2 下载目录监听(2026-07-26,分支 feature/download-watcher):监听 `~/Downloads`(`AIMEM_DOWNLOAD_DIR` 可改),保守识别 ChatGPT/Takeout/DeepSeek 导出包自动导入;只导入启动后新落地的文件,存量记 baseline;`watched_downloads` 表防重复;`AIMEM_DOWNLOAD_WATCH=0` 关闭。详见 docs/devlog/2026-07-26-download-watcher.md。
+- 2026-07-26 Phase 2 三分支合并回 main:冲突(config/main/routes/schemas/tests/App.tsx/App.css)按"两边都保留"解决;合并时修复一个 Windows 时钟边界(新文件 mtime 可比 now 快 ~1µs,导致监听测试偶发跳过新文件,详见 download-watcher devlog)。验证:pytest 28 passed 连续 6 次、`npm run build` + oxlint 通过。文件监听均为轮询实现,零新依赖;Phase 2 的"每来源上次同步"与自动重扫/下载监听天然联动(自动导入也写 import_tasks)。
