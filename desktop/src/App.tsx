@@ -1376,54 +1376,96 @@ function App() {
     setView('conversations')
   }
 
+  const navGroups: { label: string; items: { key: ViewMode; label: string; icon: ReactNode }[] }[] = [
+    {
+      label: '概览',
+      items: [{ key: 'dashboard', label: '数据看板', icon: <IconChart /> }],
+    },
+    {
+      label: '资产',
+      items: [
+        { key: 'conversations', label: '对话管理', icon: <IconChat /> },
+        { key: 'tags', label: '标签视角', icon: <IconTag /> },
+        { key: 'projects', label: '项目管理', icon: <IconFolder /> },
+        { key: 'todos', label: '待办事项', icon: <IconCheck /> },
+        { key: 'knowledge', label: '知识沉淀', icon: <IconBook /> },
+      ],
+    },
+    {
+      label: '洞察',
+      items: [
+        { key: 'analysis', label: '分析队列', icon: <IconSpark /> },
+        { key: 'timeline', label: '时间线', icon: <IconClock /> },
+        { key: 'reports', label: '复盘报告', icon: <IconDoc /> },
+        { key: 'search', label: '增强搜索', icon: <IconSearch /> },
+      ],
+    },
+    {
+      label: '系统',
+      items: [
+        { key: 'import', label: '导入数据', icon: <IconImport /> },
+        { key: 'settings', label: '设置备份', icon: <IconSettings /> },
+      ],
+    },
+  ]
+
   return (
     <main className="shell">
       <aside className="nav">
-        <div>
-          <p className="eyebrow">本地 AI 资产</p>
-          <h1>AI 对话复盘</h1>
+        <div className="nav-brand">
+          <div className="brand-mark" aria-hidden>
+            <IconBrand />
+          </div>
+          <div className="brand-copy">
+            <p className="eyebrow">Local Memory</p>
+            <h1>AI 对话复盘</h1>
+          </div>
         </div>
         <div className={`health health-${health}`}>
           <span />
           {health === 'checking' ? '检查后端' : health === 'ok' ? '后端已连接' : '后端离线'}
         </div>
-        <nav className="nav-tabs">
-          {[
-            ['dashboard', '数据看板'],
-            ['conversations', '对话管理'],
-            ['tags', '标签视角'],
-            ['projects', '项目管理'],
-            ['analysis', '分析队列'],
-            ['todos', '待办事项'],
-            ['knowledge', '知识沉淀'],
-            ['timeline', '时间线'],
-            ['reports', '复盘报告'],
-            ['search', '增强搜索'],
-            ['settings', '设置备份'],
-            ['import', '导入数据'],
-          ].map(([key, label]) => (
-            <button className={view === key ? 'active' : ''} key={key} type="button" onClick={() => setView(key as ViewMode)}>
-              {label}
-            </button>
+        <div className="nav-scroll">
+          {navGroups.map((group) => (
+            <div className="nav-group" key={group.label}>
+              <div className="nav-group-label">{group.label}</div>
+              <nav className="nav-tabs">
+                {group.items.map((item) => (
+                  <button
+                    className={view === item.key ? 'active' : ''}
+                    key={item.key}
+                    type="button"
+                    onClick={() => setView(item.key)}
+                  >
+                    {item.icon}
+                    <span>{item.label}</span>
+                  </button>
+                ))}
+              </nav>
+            </div>
           ))}
-        </nav>
-        <button className="secondary" type="button" disabled={loading} onClick={() => void refreshAll()}>
-          {loading ? '刷新中' : '刷新数据'}
-        </button>
-        {task && (
-          <section className="notice">
-            <strong>{sourceName(task.kind)} 导入结果</strong>
-            <span>新增 {task.imported_items}，跳过 {task.skipped_items}，状态 {task.status}</span>
-            {task.error_message && <small>{task.error_message}</small>}
-          </section>
-        )}
-        {notice && (
-          <section className="notice">
-            <strong>操作完成</strong>
-            <span>{notice}</span>
-          </section>
-        )}
-        {error && <section className="error">{error}</section>}
+        </div>
+        <div className="nav-footer">
+          <button className="secondary" type="button" disabled={loading} onClick={() => void refreshAll()}>
+            {loading ? '刷新中…' : '刷新数据'}
+          </button>
+          {task && (
+            <section className="notice">
+              <strong>{sourceName(task.kind)} 导入结果</strong>
+              <span>
+                新增 {task.imported_items}，跳过 {task.skipped_items}，状态 {task.status}
+              </span>
+              {task.error_message && <small>{task.error_message}</small>}
+            </section>
+          )}
+          {notice && (
+            <section className="notice">
+              <strong>操作完成</strong>
+              <span>{notice}</span>
+            </section>
+          )}
+          {error && <section className="error">{error}</section>}
+        </div>
       </aside>
 
       <section className="content">
@@ -1628,7 +1670,12 @@ function App() {
         )}
       </section>
 
-      <aside className={`detail ${selectedId ? 'open' : ''}`}>
+      <div
+        className={`detail-backdrop ${selectedId ? 'open' : ''}`}
+        onClick={() => setSelectedId(null)}
+        aria-hidden={!selectedId}
+      />
+      <aside className={`detail ${selectedId ? 'open' : ''}`} aria-hidden={!selectedId}>
         <DetailView
           detail={detail}
           loading={loadingDetail}
@@ -3443,6 +3490,7 @@ function ImportView({
         {providers.map((item) => (
           <article className={`import-card ${item.kind === activeProvider ? 'active' : ''}`} key={item.kind}>
             <header>
+              <span className="status-pill">{item.scanEndpoint ? '本机扫描' : '文件导入'}</span>
               <h3>{item.name}</h3>
               <p>{item.description}</p>
             </header>
@@ -3742,9 +3790,169 @@ function Panel({ title, action, children }: { title: string; action?: ReactNode;
 function EmptyState({ title, body }: { title: string; body: string }) {
   return (
     <section className="empty">
+      <div className="empty-icon" aria-hidden>
+        <IconInbox />
+      </div>
       <h3>{title}</h3>
       <p>{body}</p>
     </section>
+  )
+}
+
+function iconProps(size = 16) {
+  return {
+    width: size,
+    height: size,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.8,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+    'aria-hidden': true as const,
+  }
+}
+
+function IconBrand() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden>
+      <path
+        d="M7 8.5C7 6.015 9.239 4 12 4s5 2.015 5 4.5S14.761 13 12 13"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+      <path
+        d="M17 15.5c0 2.485-2.239 4.5-5 4.5s-5-2.015-5-4.5S9.239 11 12 11"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+    </svg>
+  )
+}
+
+function IconChart() {
+  return (
+    <svg {...iconProps()}>
+      <path d="M4 19V5" />
+      <path d="M4 19h16" />
+      <path d="M8 15v-4" />
+      <path d="M12 15V8" />
+      <path d="M16 15v-6" />
+    </svg>
+  )
+}
+
+function IconChat() {
+  return (
+    <svg {...iconProps()}>
+      <path d="M7 18.5 4 21V7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v8.5a3 3 0 0 1-3 3H7Z" />
+      <path d="M8.5 9.5h7" />
+      <path d="M8.5 13h4.5" />
+    </svg>
+  )
+}
+
+function IconTag() {
+  return (
+    <svg {...iconProps()}>
+      <path d="M3.5 12.5 12 4h6.5V10.5L10.5 18.5a2 2 0 0 1-2.8 0L3.5 14.3a2 2 0 0 1 0-2.8Z" />
+      <circle cx="15.5" cy="8.5" r="1.2" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+function IconFolder() {
+  return (
+    <svg {...iconProps()}>
+      <path d="M3.5 8.5A2.5 2.5 0 0 1 6 6h3.2l1.6 2H18a2.5 2.5 0 0 1 2.5 2.5v7A2.5 2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5v-9Z" />
+    </svg>
+  )
+}
+
+function IconCheck() {
+  return (
+    <svg {...iconProps()}>
+      <path d="M8.5 4.5h7A3 3 0 0 1 18.5 7.5v9A3 3 0 0 1 15.5 19.5h-7A3 3 0 0 1 5.5 16.5v-9A3 3 0 0 1 8.5 4.5Z" />
+      <path d="m9 12 2 2 4-4" />
+    </svg>
+  )
+}
+
+function IconBook() {
+  return (
+    <svg {...iconProps()}>
+      <path d="M5 5.5A2.5 2.5 0 0 1 7.5 3H19v15.5H7.5A2.5 2.5 0 0 0 5 21" />
+      <path d="M5 5.5v15.5" />
+      <path d="M9 7.5h6" />
+    </svg>
+  )
+}
+
+function IconSpark() {
+  return (
+    <svg {...iconProps()}>
+      <path d="m12 3 1.4 4.6L18 9l-4.6 1.4L12 15l-1.4-4.6L6 9l4.6-1.4L12 3Z" />
+      <path d="m18.5 14 .8 2.7 2.7.8-2.7.8-.8 2.7-.8-2.7-2.7-.8 2.7-.8.8-2.7Z" />
+    </svg>
+  )
+}
+
+function IconClock() {
+  return (
+    <svg {...iconProps()}>
+      <circle cx="12" cy="12" r="8" />
+      <path d="M12 8v4.5l3 2" />
+    </svg>
+  )
+}
+
+function IconDoc() {
+  return (
+    <svg {...iconProps()}>
+      <path d="M7.5 3.5h6l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-8.5A1.5 1.5 0 0 1 6 19V5A1.5 1.5 0 0 1 7.5 3.5Z" />
+      <path d="M13.5 3.5V8H18" />
+      <path d="M9 12h6" />
+      <path d="M9 15.5h4" />
+    </svg>
+  )
+}
+
+function IconSearch() {
+  return (
+    <svg {...iconProps()}>
+      <circle cx="11" cy="11" r="6.5" />
+      <path d="m16 16 4 4" />
+    </svg>
+  )
+}
+
+function IconImport() {
+  return (
+    <svg {...iconProps()}>
+      <path d="M12 4v10" />
+      <path d="m8.5 10.5 3.5 3.5 3.5-3.5" />
+      <path d="M5 17.5v1A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5v-1" />
+    </svg>
+  )
+}
+
+function IconSettings() {
+  return (
+    <svg {...iconProps()}>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M12 3.5v2.2M12 18.3v2.2M4.9 7.1l1.6 1.5M17.5 15.4l1.6 1.5M3.5 12h2.2M18.3 12h2.2M4.9 16.9l1.6-1.5M17.5 8.6l1.6-1.5" />
+    </svg>
+  )
+}
+
+function IconInbox() {
+  return (
+    <svg {...iconProps(22)}>
+      <path d="M4.5 13.5 6.2 5.8A2 2 0 0 1 8.15 4.5h7.7a2 2 0 0 1 1.95 1.3l1.7 7.7" />
+      <path d="M4.5 13.5H9l1.2 2h3.6l1.2-2h4.5v4A2 2 0 0 1 17.5 19.5h-11A2 2 0 0 1 4.5 17.5v-4Z" />
+    </svg>
   )
 }
 
