@@ -2227,6 +2227,8 @@ def get_app_preferences(connection: sqlite3.Connection) -> dict:
         "privacy_local_first": bool(value.get("privacy_local_first", True)),
         "backup_reminder_enabled": bool(value.get("backup_reminder_enabled", True)),
         "auto_weekly_report": bool(value.get("auto_weekly_report", False)),
+        "auto_backup_enabled": bool(value.get("auto_backup_enabled", False)),
+        "backup_dir": str(value.get("backup_dir", "") or ""),
     }
 
 
@@ -2238,6 +2240,8 @@ def save_app_preferences(connection: sqlite3.Connection, *, value: dict) -> dict
         "privacy_local_first": bool(value.get("privacy_local_first", current["privacy_local_first"])),
         "backup_reminder_enabled": bool(value.get("backup_reminder_enabled", current["backup_reminder_enabled"])),
         "auto_weekly_report": bool(value.get("auto_weekly_report", current["auto_weekly_report"])),
+        "auto_backup_enabled": bool(value.get("auto_backup_enabled", current["auto_backup_enabled"])),
+        "backup_dir": str(value.get("backup_dir", current["backup_dir"]) or "").strip(),
     }
     connection.execute(
         """

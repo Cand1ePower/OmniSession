@@ -572,6 +572,8 @@ class AppSettings(BaseModel):
     privacy_local_first: bool = True
     backup_reminder_enabled: bool = True
     auto_weekly_report: bool = False
+    auto_backup_enabled: bool = False
+    backup_dir: str = ""
 
 
 class AppPreferences(BaseModel):
@@ -579,6 +581,8 @@ class AppPreferences(BaseModel):
     privacy_local_first: bool = True
     backup_reminder_enabled: bool = True
     auto_weekly_report: bool = False
+    auto_backup_enabled: bool = False
+    backup_dir: str = ""
 
 
 class ConfigValidationResponse(BaseModel):

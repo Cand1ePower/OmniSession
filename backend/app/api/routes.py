@@ -94,7 +94,7 @@ from app.db.repository import (
     update_conversation_fields,
     update_todo_item,
 )
-from app.core import auto_rescan, download_watch
+from app.core import auto_backup, auto_rescan, download_watch
 from app.core.llm_provider import LLMProviderError, build_llm_provider
 from app.core.embedding_provider import EmbeddingProviderError, build_embedding_provider
 from app.core.normalize import normalize_conversation
@@ -1359,6 +1359,8 @@ def read_app_settings() -> AppSettings:
         privacy_local_first=preferences.privacy_local_first,
         backup_reminder_enabled=preferences.backup_reminder_enabled,
         auto_weekly_report=preferences.auto_weekly_report,
+        auto_backup_enabled=preferences.auto_backup_enabled,
+        backup_dir=preferences.backup_dir,
     )
 
 
@@ -1398,31 +1400,11 @@ def export_backup() -> Response:
     database_path = settings.database_path
     if not database_path.exists():
         raise HTTPException(status_code=404, detail="Database file not found")
-    buffer = io.BytesIO()
-    with get_connection() as connection:
-        connection.execute("PRAGMA wal_checkpoint(FULL)")
-    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        archive.write(database_path, "conversations.sqlite3")
-        with get_connection() as connection:
-            metadata = {
-                "app": settings.app_name,
-                "database_path": str(database_path),
-                "llm": get_llm_settings(connection),
-                "embedding": get_embedding_settings(connection),
-                "preferences": get_app_preferences(connection),
-            }
-        archive.writestr("metadata.json", json.dumps(metadata, ensure_ascii=False, indent=2))
-    with transaction() as connection:
-        connection.execute(
-            """
-            INSERT INTO app_settings(key, value_json, updated_at)
-            VALUES ('latest_backup', '{}', CURRENT_TIMESTAMP)
-            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = CURRENT_TIMESTAMP
-            """
-        )
-    filename = "ai-memory-backup.zip"
+    content = auto_backup.build_backup_bytes()
+    auto_backup.mark_backup_done(auto=False)
+    filename = "omnisession-backup.zip"
     return Response(
-        content=buffer.getvalue(),
+        content=content,
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
