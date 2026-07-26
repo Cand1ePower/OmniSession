@@ -12,7 +12,7 @@ from app.core.llm_provider import LLMResult
 from app.db.connection import get_connection
 from app.db.repository import ImportedConversation, ImportedMessage, insert_conversation
 from app.db.schema import init_db
-from app.main import app
+from app.main import app, create_app
 
 
 def test_import_and_read_conversation(tmp_path: Path) -> None:
@@ -282,6 +282,9 @@ def test_dashboard_and_enhanced_list_use_normalized_fields(tmp_path: Path) -> No
 
 
 def test_tags_projects_analysis_queue_prompts_and_llm_settings(tmp_path: Path, monkeypatch) -> None:
+    # 进阶接口(分析队列/待办/知识/prompts/语义)只在 AIMEM_ADVANCED=1 时挂载,
+    # 模块级 app 是 import 时构建的,这里必须重新 create_app()。
+    monkeypatch.setattr(settings, "enable_advanced", True)
     settings.database_path = tmp_path / "batch-two.sqlite3"
     with get_connection(settings.database_path) as connection:
         init_db(connection)
@@ -305,7 +308,7 @@ def test_tags_projects_analysis_queue_prompts_and_llm_settings(tmp_path: Path, m
             ),
         )
 
-    client = TestClient(app)
+    client = TestClient(create_app())
     with zip_path.open("rb") as file:
         import_response = client.post("/api/imports/chatgpt", files={"file": ("chatgpt.zip", file, "application/zip")})
     assert import_response.status_code == 200

@@ -146,6 +146,7 @@ from app.models.schemas import (
 )
 
 router = APIRouter()
+advanced_router = APIRouter()
 
 _worker_lock = threading.Lock()
 _worker_stop_event = threading.Event()
@@ -491,7 +492,7 @@ def update_conversation(conversation_id: int, payload: ConversationUpdateRequest
     return conversation_detail(conversation_id)
 
 
-@router.post("/analysis/enqueue", response_model=AnalysisEnqueueResponse)
+@advanced_router.post("/analysis/enqueue", response_model=AnalysisEnqueueResponse)
 def enqueue_analysis(payload: AnalysisEnqueueRequest) -> AnalysisEnqueueResponse:
     with transaction() as connection:
         conversation_ids = payload.conversation_ids
@@ -507,7 +508,7 @@ def enqueue_analysis(payload: AnalysisEnqueueRequest) -> AnalysisEnqueueResponse
     return AnalysisEnqueueResponse(created_jobs=created, skipped_items=skipped)
 
 
-@router.get("/analysis/jobs", response_model=list[AnalysisJobItem])
+@advanced_router.get("/analysis/jobs", response_model=list[AnalysisJobItem])
 def analysis_jobs(
     status: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
@@ -517,14 +518,14 @@ def analysis_jobs(
     return [_analysis_job_item(row) for row in rows]
 
 
-@router.get("/analysis-queue", response_model=AnalysisQueueSummary)
+@advanced_router.get("/analysis-queue", response_model=AnalysisQueueSummary)
 def analysis_queue() -> AnalysisQueueSummary:
     with get_connection() as connection:
         summary = analysis_queue_summary(connection)
     return AnalysisQueueSummary(**summary)
 
 
-@router.post("/analysis/jobs/{job_id}/status", response_model=AnalysisJobItem)
+@advanced_router.post("/analysis/jobs/{job_id}/status", response_model=AnalysisJobItem)
 def set_analysis_job_status(
     job_id: int,
     status: str = Query(pattern="^(pending|analyzing|completed|failed|skipped|paused)$"),
@@ -538,12 +539,12 @@ def set_analysis_job_status(
     return _analysis_job_item(row)
 
 
-@router.post("/analysis/jobs/{job_id}/run", response_model=AnalysisRunResponse)
+@advanced_router.post("/analysis/jobs/{job_id}/run", response_model=AnalysisRunResponse)
 def run_analysis_job(job_id: int) -> AnalysisRunResponse:
     return _run_analysis_job(job_id)
 
 
-@router.post("/analysis-queue/run", response_model=AnalysisBatchRunResponse)
+@advanced_router.post("/analysis-queue/run", response_model=AnalysisBatchRunResponse)
 def run_analysis_batch(payload: AnalysisBatchRunRequest) -> AnalysisBatchRunResponse:
     limit = max(1, min(payload.limit, 50))
     with get_connection() as connection:
@@ -586,7 +587,7 @@ def run_analysis_batch(payload: AnalysisBatchRunRequest) -> AnalysisBatchRunResp
     )
 
 
-@router.post("/analysis-queue/control", response_model=AnalysisQueueControlResponse)
+@advanced_router.post("/analysis-queue/control", response_model=AnalysisQueueControlResponse)
 def control_analysis_queue(payload: AnalysisQueueControlRequest) -> AnalysisQueueControlResponse:
     action = payload.action
     with transaction() as connection:
@@ -614,12 +615,12 @@ def control_analysis_queue(payload: AnalysisQueueControlRequest) -> AnalysisQueu
     return AnalysisQueueControlResponse(action=action, changed_jobs=changed, queue=AnalysisQueueSummary(**summary))
 
 
-@router.get("/analysis-queue/worker", response_model=AnalysisWorkerStatus)
+@advanced_router.get("/analysis-queue/worker", response_model=AnalysisWorkerStatus)
 def analysis_worker_status() -> AnalysisWorkerStatus:
     return _analysis_worker_status()
 
 
-@router.post("/analysis-queue/worker/start", response_model=AnalysisWorkerStatus)
+@advanced_router.post("/analysis-queue/worker/start", response_model=AnalysisWorkerStatus)
 def start_analysis_worker(payload: AnalysisWorkerStartRequest) -> AnalysisWorkerStatus:
     global _worker_thread
     if payload.batch_size is None:
@@ -649,7 +650,7 @@ def start_analysis_worker(payload: AnalysisWorkerStartRequest) -> AnalysisWorker
         return _analysis_worker_status_locked()
 
 
-@router.post("/analysis-queue/worker/stop", response_model=AnalysisWorkerStatus)
+@advanced_router.post("/analysis-queue/worker/stop", response_model=AnalysisWorkerStatus)
 def stop_analysis_worker() -> AnalysisWorkerStatus:
     global _worker_thread
     with _worker_lock:
@@ -771,14 +772,14 @@ def _analysis_worker_status_locked() -> AnalysisWorkerStatus:
     )
 
 
-@router.get("/analysis/{conversation_id}", response_model=ConversationAnalysis | None)
+@advanced_router.get("/analysis/{conversation_id}", response_model=ConversationAnalysis | None)
 def conversation_analysis(conversation_id: int) -> ConversationAnalysis | None:
     with get_connection() as connection:
         row = get_analysis_for_conversation(connection, conversation_id=conversation_id)
     return _analysis_response(row) if row is not None else None
 
 
-@router.patch("/analysis/{conversation_id}", response_model=ConversationAnalysis)
+@advanced_router.patch("/analysis/{conversation_id}", response_model=ConversationAnalysis)
 def update_analysis(conversation_id: int, payload: ConversationAnalysisUpdateRequest) -> ConversationAnalysis:
     with transaction() as connection:
         row = update_conversation_analysis_fields(
@@ -798,7 +799,7 @@ def update_analysis(conversation_id: int, payload: ConversationAnalysisUpdateReq
     return _analysis_response(row)
 
 
-@router.get("/todos", response_model=list[TodoItem])
+@advanced_router.get("/todos", response_model=list[TodoItem])
 def todos(
     project: str | None = Query(default=None),
     platform: str | None = Query(default=None),
@@ -811,7 +812,7 @@ def todos(
     return [TodoItem(**item) for item in items]
 
 
-@router.patch("/todos/{todo_id:path}", response_model=TodoItem)
+@advanced_router.patch("/todos/{todo_id:path}", response_model=TodoItem)
 def update_todo(todo_id: str, payload: TodoUpdateRequest) -> TodoItem:
     with transaction() as connection:
         item = update_todo_item(connection, todo_id=todo_id, content=payload.content, status=payload.status)
@@ -820,7 +821,7 @@ def update_todo(todo_id: str, payload: TodoUpdateRequest) -> TodoItem:
     return TodoItem(**item)
 
 
-@router.get("/knowledge", response_model=list[KnowledgeItem])
+@advanced_router.get("/knowledge", response_model=list[KnowledgeItem])
 def knowledge(
     project: str | None = Query(default=None),
     platform: str | None = Query(default=None),
@@ -881,7 +882,7 @@ def report_markdown(report_id: int) -> Response:
     )
 
 
-@router.get("/prompts", response_model=list[PromptVersionItem])
+@advanced_router.get("/prompts", response_model=list[PromptVersionItem])
 def prompts() -> list[PromptVersionItem]:
     with get_connection() as connection:
         rows = list_prompt_versions(connection)
@@ -1135,7 +1136,7 @@ def export_conversation_markdown(conversation_id: int) -> Response:
     )
 
 
-@router.get("/exports/todos/markdown")
+@advanced_router.get("/exports/todos/markdown")
 def export_todos_markdown() -> Response:
     with get_connection() as connection:
         markdown = todo_markdown(connection)
@@ -1146,7 +1147,7 @@ def export_todos_markdown() -> Response:
     )
 
 
-@router.get("/exports/knowledge/markdown")
+@advanced_router.get("/exports/knowledge/markdown")
 def export_knowledge_markdown() -> Response:
     with get_connection() as connection:
         markdown = knowledge_markdown(connection)
@@ -1269,14 +1270,14 @@ def search_enhanced(
     return [EnhancedSearchResult(**row) for row in rows]
 
 
-@router.get("/semantic/index", response_model=EmbeddingIndexStatus)
+@advanced_router.get("/semantic/index", response_model=EmbeddingIndexStatus)
 def semantic_index_status() -> EmbeddingIndexStatus:
     with get_connection() as connection:
         status = embedding_index_status(connection)
     return EmbeddingIndexStatus(**status)
 
 
-@router.post("/semantic/index/rebuild", response_model=EmbeddingIndexStatus)
+@advanced_router.post("/semantic/index/rebuild", response_model=EmbeddingIndexStatus)
 def semantic_index_rebuild(
     limit: int = Query(default=1000, ge=1, le=20000),
     force: bool = Query(default=False),
@@ -1289,7 +1290,7 @@ def semantic_index_rebuild(
     return EmbeddingIndexStatus(**status)
 
 
-@router.get("/semantic/search", response_model=list[SemanticSearchResult])
+@advanced_router.get("/semantic/search", response_model=list[SemanticSearchResult])
 def semantic_search_endpoint(
     q: str = Query(min_length=1),
     platform: str | None = Query(default=None),
@@ -1305,7 +1306,7 @@ def semantic_search_endpoint(
     return [SemanticSearchResult(**row) for row in rows]
 
 
-@router.get("/semantic/similar/{conversation_id}", response_model=list[SemanticSearchResult])
+@advanced_router.get("/semantic/similar/{conversation_id}", response_model=list[SemanticSearchResult])
 def semantic_similar(conversation_id: int, limit: int = Query(default=8, ge=1, le=50)) -> list[SemanticSearchResult]:
     try:
         with get_connection() as connection:
