@@ -1498,6 +1498,64 @@ select:disabled {
   padding: 10px 20px 0;
 }
 
+/* 搜索命中导航 */
+.hit-nav {
+  position: sticky;
+  top: 58px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 20px 0;
+  padding: 7px 12px;
+  border: 1px solid var(--warn-2);
+  border-radius: var(--radius-sm);
+  background: rgba(196, 162, 122, 0.1);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--warn);
+  font-size: 12.5px;
+}
+
+.hit-nav span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hit-nav button {
+  padding: 3px 10px;
+  border: 1px solid var(--warn-2);
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--warn);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.hit-nav button:hover {
+  background: rgba(196, 162, 122, 0.16);
+}
+
+.message.flash {
+  animation: hit-flash 1.6s var(--ease);
+}
+
+@keyframes hit-flash {
+  0% {
+    outline: 2px solid var(--warn);
+    outline-offset: 2px;
+    background: rgba(196, 162, 122, 0.18);
+  }
+  100% {
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+    background: transparent;
+  }
+}
+
 .subhead-line {
   display: flex;
   flex-wrap: wrap;

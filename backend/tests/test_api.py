@@ -124,6 +124,76 @@ def test_source_sync_status_reports_recent_import(tmp_path: Path) -> None:
     assert rows["codex"]["days_since_sync"] is None
 
 
+def test_enhanced_search_message_locating_terms_and_days(tmp_path: Path) -> None:
+    settings.database_path = tmp_path / "search-upgrade.sqlite3"
+    with get_connection(settings.database_path) as connection:
+        init_db(connection)
+
+    import time as time_module
+    from datetime import date, timedelta
+    from datetime import datetime as datetime_module
+
+    recent_epoch = time_module.time() - 3600
+    old_epoch = datetime_module.fromisoformat((date.today() - timedelta(days=400)).isoformat()).timestamp()
+
+    zip_path = tmp_path / "search.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr(
+            "conversations.json",
+            json.dumps(
+                [
+                    {
+                        "id": "conv-search-0",
+                        "title": "本地记忆系统设计",
+                        "create_time": recent_epoch,
+                        "update_time": recent_epoch,
+                        "messages": [
+                            {"id": "m1", "role": "user", "content": {"parts": ["先聊聊架构"]}},
+                            {"id": "m2", "role": "assistant", "content": {"parts": ["记忆系统的核心是检索速度"]}},
+                            {"id": "m3", "role": "user", "content": {"parts": ["好的"]}},
+                        ],
+                    },
+                    {
+                        "id": "conv-search-1",
+                        "title": "一年前的记忆讨论",
+                        "create_time": old_epoch,
+                        "update_time": old_epoch,
+                        "messages": [
+                            {"id": "m1", "role": "user", "content": {"parts": ["记忆系统旧话题"]}},
+                        ],
+                    },
+                ],
+                ensure_ascii=False,
+            ),
+        )
+
+    client = TestClient(app)
+    with zip_path.open("rb") as file:
+        import_response = client.post("/api/imports/chatgpt", files={"file": ("search.zip", file, "application/zip")})
+    assert import_response.status_code == 200
+    assert import_response.json()["imported_items"] == 2
+
+    # 中文子串 + 内容命中返回具体消息 id(前端据此滚动定位)。
+    rows = client.get("/api/search/enhanced", params={"q": "检索速度"}).json()
+    assert len(rows) == 1
+    assert rows[0]["match_type"] == "clean_content"
+    assert rows[0]["message_id"] is not None
+    with get_connection(settings.database_path) as connection:
+        content = connection.execute("SELECT content FROM messages WHERE id = ?", (rows[0]["message_id"],)).fetchone()["content"]
+    assert "检索速度" in content
+
+    # 多关键词 AND:两个词都命中才返回。
+    assert len(client.get("/api/search/enhanced", params={"q": "记忆 检索"}).json()) == 1
+    assert client.get("/api/search/enhanced", params={"q": "记忆 不存在词"}).json() == []
+
+    # 时间过滤:days=30 排除一年前的对话。
+    all_rows = client.get("/api/search/enhanced", params={"q": "记忆"}).json()
+    assert len(all_rows) == 2
+    recent_rows = client.get("/api/search/enhanced", params={"q": "记忆", "days": 30}).json()
+    assert len(recent_rows) == 1
+    assert recent_rows[0]["title"] == "本地记忆系统设计"
+
+
 def test_mojibake_data_quality_preview_and_repair(tmp_path: Path) -> None:
     settings.database_path = tmp_path / "mojibake.sqlite3"
     with get_connection(settings.database_path) as connection:

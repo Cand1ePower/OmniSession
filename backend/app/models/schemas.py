@@ -194,6 +194,7 @@ class SearchResult(BaseModel):
 
 class EnhancedSearchResult(BaseModel):
     conversation_id: int
+    message_id: int | None = None
     title: str
     platform: str
     project: str = ""

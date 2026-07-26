@@ -1597,10 +1597,11 @@ def search_enhanced(
     platform: str | None = Query(default=None),
     tag: str | None = Query(default=None),
     project: str | None = Query(default=None),
+    days: int | None = Query(default=None, ge=1, le=3650),
     limit: int = Query(default=100, ge=1, le=500),
 ) -> list[EnhancedSearchResult]:
     with get_connection() as connection:
-        rows = enhanced_search(connection, query=q, platform=platform, tag=tag, project=project, limit=limit)
+        rows = enhanced_search(connection, query=q, platform=platform, tag=tag, project=project, days=days, limit=limit)
     return [EnhancedSearchResult(**row) for row in rows]
 
 
