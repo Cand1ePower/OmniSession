@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "OmniSession Sync",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "在应用里点一下,自动完成 ChatGPT / DeepSeek 官方导出的页面点击;导出包下载后由本地应用自动导入。",
   "permissions": ["storage", "alarms"],
   "host_permissions": [

@@ -35,6 +35,7 @@ from app.db.repository import (
     next_pending_extension_request,
     set_extension_cursor,
     set_extension_token,
+    touch_extension_last_seen,
     update_extension_sync_request,
     count_conversations,
     dashboard_summary,
@@ -371,6 +372,7 @@ def create_sync_request(payload: ExtensionSyncCreateRequest) -> ExtensionSyncReq
 def extension_export_tasks(platform: str = Query(min_length=1)) -> ExtensionTaskResponse:
     normalized = platform.strip().lower()
     with transaction() as connection:
+        touch_extension_last_seen(connection)  # 轮询即在线:平台页开着时状态不再依赖定时心跳
         expire_stale_extension_requests(connection)
         row = next_pending_extension_request(connection, platform=normalized)
     return ExtensionTaskResponse(task=_extension_request_item(row) if row else None, cursor=None)
@@ -1531,8 +1533,9 @@ def conversation_detail(conversation_id: int) -> ConversationDetail:
         imported_at=row["imported_at"],
         user_message_count=row["user_message_count"],
         assistant_message_count=row["assistant_message_count"],
-        raw_content=row["raw_content"],
-        clean_content=row["clean_content"],
+        # 详情页从不渲染这两个聚合文本,却会把超长会话的响应体翻倍(几十 MB):不再下发。
+        raw_content="",
+        clean_content="",
         tags=json.loads(row["tags_json"] or "[]"),
         project=row["project"],
         summary=row["summary"],

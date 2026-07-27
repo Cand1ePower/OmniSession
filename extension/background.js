@@ -11,28 +11,42 @@ async function getConfig() {
   }
 }
 
-// 后端端口自动发现:start-ai-memory.bat 用动态端口(8077 起),
-// 逐个探测常见候选,找到健康的后端就记住,免得用户手填地址。
-const CANDIDATE_PORTS = [8000, 8077, 8078, 8079, 8080, 8081, 8082, 8083, 8084, 8085]
+// 后端端口自动发现:start-ai-memory.bat / Electron 从 8077 起找空闲端口(最大到 8176),
+// 逐个探测候选,找到健康的后端就记住,免得用户手填地址。
+const CANDIDATE_PORTS = [8000, ...Array.from({ length: 100 }, (_, i) => 8077 + i)]
 
 async function probeBackend(apiBase) {
   try {
     const response = await fetch(`${apiBase}/health`, { signal: AbortSignal.timeout(1500) })
-    return response.ok
+    if (!response.ok) return false
+    // 关键校验:同网段常有 Vite / 其他 dev server 对任意路径都回 200 的 HTML,
+    // 只认返回 {"status":"ok","database":...} 的真后端,否则会把错误端口记死。
+    const data = await response.json().catch(() => null)
+    return Boolean(data && data.status === 'ok' && typeof data.database === 'string')
   } catch {
     return false
   }
 }
 
+async function probeAny(ports) {
+  const results = await Promise.all(
+    ports.map(async (port) => {
+      const candidate = `http://127.0.0.1:${port}/api`
+      return (await probeBackend(candidate)) ? candidate : null
+    }),
+  )
+  return results.find(Boolean) || null
+}
+
 async function discoverBackend() {
   const config = await getConfig()
   if (await probeBackend(config.apiBase)) return config.apiBase
-  for (const port of CANDIDATE_PORTS) {
-    const candidate = `http://127.0.0.1:${port}/api`
-    if (candidate === config.apiBase) continue
-    if (await probeBackend(candidate)) {
-      await chrome.storage.local.set({ apiBase: candidate })
-      return candidate
+  // 小批并发探测:127.0.0.1 上没监听的端口会立刻拒绝,整轮扫描通常不到一秒。
+  for (let i = 0; i < CANDIDATE_PORTS.length; i += 10) {
+    const found = await probeAny(CANDIDATE_PORTS.slice(i, i + 10))
+    if (found) {
+      await chrome.storage.local.set({ apiBase: found })
+      return found
     }
   }
   return null
@@ -60,18 +74,19 @@ async function sendHeartbeat() {
   const apiBase = await discoverBackend()
   if (!apiBase) return false
   try {
-    await fetch(`${apiBase}/extension/heartbeat`, {
+    const response = await fetch(`${apiBase}/extension/heartbeat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ version: chrome.runtime.getManifest().version }),
     })
-    return true
+    return response.ok
   } catch {
     return false
   }
 }
 
-chrome.alarms.create('heartbeat', { periodInMinutes: 5 })
+// 1 分钟一跳:MV3 service worker 会被休眠,alarms 负责唤醒;跳得勤应用侧状态才不闪断。
+chrome.alarms.create('heartbeat', { periodInMinutes: 1 })
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'heartbeat') void sendHeartbeat()
 })

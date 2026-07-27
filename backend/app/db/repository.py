@@ -2340,6 +2340,20 @@ def record_extension_heartbeat(connection: sqlite3.Connection, *, version: str) 
     )
 
 
+def touch_extension_last_seen(connection: sqlite3.Connection) -> None:
+    """内容脚本轮询任务本身就证明扩展活着:顺带刷新 last_seen,比只靠定时心跳可靠。"""
+    runtime = get_extension_runtime(connection)
+    runtime["last_seen_at"] = datetime.now(UTC).isoformat(timespec="seconds")
+    connection.execute(
+        """
+        INSERT INTO app_settings(key, value_json, updated_at)
+        VALUES ('extension_runtime', ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = CURRENT_TIMESTAMP
+        """,
+        (_json(runtime),),
+    )
+
+
 def expire_stale_extension_requests(connection: sqlite3.Connection, *, max_age_minutes: int = 30) -> int:
     """把超时未完成的任务标记失败,避免"一直拉取中/执行中"卡死后续登记。"""
     cursor = connection.execute(

@@ -2117,6 +2117,31 @@ mark {
   border-left: 2px solid var(--line);
 }
 
+/* 超长消息:默认只显示前段,展开/收起切换 */
+.expand-toggle {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  text-decoration: none;
+  opacity: 0.85;
+}
+
+.expand-toggle:hover {
+  text-decoration: underline;
+  opacity: 1;
+}
+
+/* 分页加载哨兵:触底自动续页,按钮兜底 */
+.load-more-sentinel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .message.process {
   opacity: 0.75;
   font-size: 12.5px;

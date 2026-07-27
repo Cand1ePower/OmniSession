@@ -408,6 +408,7 @@ const providers: Provider[] = [
 ]
 
 const conversationPageSize = 80
+const messagePageSize = 50
 
 function App() {
   const [view, setView] = useState<ViewMode>('search')
@@ -580,16 +581,20 @@ function App() {
       })
       const data = await response.json().catch(() => null)
       if (!response.ok) throw new Error(data?.detail ?? `同步任务登记失败：${response.status}`)
-      // 自动检查:取最新扩展状态,没在线(未安装或浏览器没开)→ 打开安装引导页而不是平台页。
+      // 自动检查:只有"从未见过扩展"才引导安装;装过但心跳暂时超时的照样打开平台页,
+      // 内容脚本一加载就会领取任务(心跳只是参考信号,不该拦住导入)。
       const statusResponse = await fetch(`${API_BASE}/extension/status`)
       const status = statusResponse.ok ? ((await statusResponse.json()) as ExtensionStatus) : null
       if (status) setExtensionStatus(status)
-      if (!status?.online) {
+      if (!status?.online && !status?.last_seen_at) {
         openInstallGuide()
         showNotice('导入任务已登记，但还没检测到浏览器扩展——已打开安装引导页（免配对），装好后打开平台页面任务会自动执行。')
-      } else {
+      } else if (status?.online) {
         window.open(url, '_blank')
         showNotice('导入任务已登记，已打开平台页面，扩展会自动完成取数操作。')
+      } else {
+        window.open(url, '_blank')
+        showNotice('导入任务已登记，已打开平台页面。扩展最近没有心跳，页面加载后仍会自动领取任务；如 1 分钟内没反应，请到浏览器扩展管理页确认扩展已启用。')
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '同步任务登记失败')
@@ -789,6 +794,16 @@ function App() {
     }, 8000)
     return () => window.clearInterval(timer)
   }, [extensionStatus])
+
+  // 停在导入页时定期刷新扩展状态:刚装好/刚启用的扩展不用手动点刷新就能变成"已连接"。
+  useEffect(() => {
+    if (view !== 'import') return
+    void loadExtensionStatus().catch(() => undefined)
+    const timer = window.setInterval(() => {
+      void loadExtensionStatus().catch(() => undefined)
+    }, 30000)
+    return () => window.clearInterval(timer)
+  }, [view])
 
   useEffect(() => {
     if (!extensionStatus) return
@@ -1547,11 +1562,27 @@ function ConversationList({
   onToggleStar: (id: number, next: boolean) => void
   onLoadMore: () => void
 }) {
+  const listSentinelRef = useRef<HTMLDivElement | null>(null)
+
+  // 触底自动翻页:哨兵进入视口就取下一页(按钮保留作为兜底)。
+  useEffect(() => {
+    const el = listSentinelRef.current
+    if (!el || !hasMore || loadingMore) return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) onLoadMore()
+      },
+      { rootMargin: '300px' },
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [hasMore, loadingMore, conversations.length])
+
   if (!conversations.length) return <EmptyState title="没有匹配对话" body="换一个关键词，或者清空平台、标签和项目筛选。" />
   return (
     <>
       <div className="list-toolbar">
-        <span>已加载 {conversations.length} / {total} 场；每次从数据库读取 {conversationPageSize} 场。</span>
+        <span>已加载 {conversations.length} / {total} 场；触底自动加载，每次 {conversationPageSize} 场。</span>
         {hasMore && (
           <button className="secondary compact-button" type="button" disabled={loadingMore} onClick={onLoadMore}>
             {loadingMore ? '加载中' : '继续加载'}
@@ -1585,6 +1616,11 @@ function ConversationList({
           </article>
         ))}
       </div>
+      {hasMore && (
+        <div className="load-more-sentinel" ref={listSentinelRef}>
+          <span>{loadingMore ? '正在加载下一页…' : '继续下滑自动加载'}</span>
+        </div>
+      )}
     </>
   )
 }
@@ -2448,6 +2484,8 @@ function DetailView({
   const [showProcess, setShowProcess] = useState(false)
   const [expandedGroups, setExpandedGroups] = useState<Set<number>>(new Set())
   const [hitIndex, setHitIndex] = useState(0)
+  const [visibleCount, setVisibleCount] = useState(messagePageSize)
+  const loadMoreRef = useRef<HTMLDivElement | null>(null)
   const queryTerms = useMemo(() => query.trim().toLowerCase().split(/\s+/).filter(Boolean), [query])
   const hitIds = useMemo(() => {
     if (!queryTerms.length || !detail) return [] as number[]
@@ -2460,8 +2498,11 @@ function DetailView({
   }, [detail, queryTerms])
 
   function scrollToMessage(messageId: number) {
-    const message = detail?.messages.find((item) => item.id === messageId)
-    if (message && !isDialogueRole(message.role)) setShowProcess(true)
+    const index = detail?.messages.findIndex((item) => item.id === messageId) ?? -1
+    const message = index >= 0 ? detail?.messages[index] : undefined
+    if (message && isProcessMessage(message)) setShowProcess(true)
+    // 目标可能还没被分页渲染出来:先把可见窗口扩到覆盖目标。
+    if (index >= 0) setVisibleCount((current) => (index >= current ? index + Math.ceil(messagePageSize / 2) : current))
     // 目标可能在刚展开的折叠组里,元素要等重渲染后才存在:重试等待而不是一锤子 120ms。
     let attempts = 0
     const tryScroll = () => {
@@ -2473,16 +2514,32 @@ function DetailView({
         return
       }
       attempts += 1
-      if (attempts < 10) window.setTimeout(tryScroll, 150)
+      if (attempts < 15) window.setTimeout(tryScroll, 150)
     }
     window.setTimeout(tryScroll, 120)
   }
 
-  const messageSegments = useMemo(() => segmentMessages(detail?.messages ?? []), [detail?.messages])
-  const processCount = useMemo(
-    () => messageSegments.filter((segment) => segment.kind === 'process').reduce((total, segment) => total + segment.messages.length, 0),
-    [messageSegments],
-  )
+  // 分页渲染:先渲染前 50 条,触底自动续 50 条。几千条消息的会话不再一次性渲染。
+  const totalMessages = detail?.messages.length ?? 0
+  const visibleMessages = useMemo(() => (detail?.messages ?? []).slice(0, visibleCount), [detail?.messages, visibleCount])
+  const messageSegments = useMemo(() => segmentMessages(visibleMessages), [visibleMessages])
+  const processCount = useMemo(() => (detail?.messages ?? []).filter((message) => isProcessMessage(message)).length, [detail?.messages])
+
+  useEffect(() => {
+    const el = loadMoreRef.current
+    if (!el || visibleCount >= totalMessages) return
+    // visibleCount 变化时重建 observer:新一页渲染后哨兵若仍在视口内,重建会立刻再触发一次,直到填满视口。
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleCount((current) => Math.min(totalMessages, current + messagePageSize))
+        }
+      },
+      { rootMargin: '240px' },
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [visibleCount, totalMessages, detail?.id])
 
   // 编辑草稿只跟随字段值变化(不含 tags:它每次响应都是新数组,会把星标操作误判成内容变化)。
   useEffect(() => {
@@ -2497,6 +2554,7 @@ function DetailView({
     setShowProcess(false)
     setExpandedGroups(new Set())
     setHitIndex(0)
+    setVisibleCount(messagePageSize)
   }, [detail?.id])
 
   // 从搜索结果进来:直接滚动到命中的那条消息。
@@ -2700,16 +2758,39 @@ function DetailView({
             </button>
           ),
         )}
+        {visibleCount < totalMessages && (
+          <div className="load-more-sentinel" ref={loadMoreRef}>
+            <span>
+              已显示 {Math.min(visibleCount, totalMessages)} / {totalMessages} 条，触底自动加载
+            </span>
+            <button
+              className="secondary compact-button"
+              type="button"
+              onClick={() => setVisibleCount((current) => Math.min(totalMessages, current + messagePageSize))}
+            >
+              加载更多
+            </button>
+          </div>
+        )}
       </div>
     </>
   )
 }
 
-// 对话主线角色:其余(tool/system/event:*/reasoning 等)视为"过程记录",默认折叠。
+// 对话主线角色:其余(tool/system/event:*/reasoning/sidechain 等)视为"过程记录",默认折叠。
 const DIALOGUE_ROLES = new Set(['user', 'human', 'assistant', 'ai', 'model', 'bot', 'gemini', 'deepseek', 'claude', 'document', 'summary'])
+
+// 旧数据兜底:重扫前入库的 agent 会话里,工具调用/系统注入还挂在 user/assistant 角色上,按内容前缀识别成过程记录。
+const PROCESS_CONTENT_RE =
+  /^(tool_use:|tool_result:|thinking:|redacted_thinking|function_call|input_text:\s*<|<environment_context|<user_instructions|<user-memories|<permissions|<system-reminder|<command-name|<command-message|<local-command-caveat|<task-notification|caveat: the messages below)/i
 
 function isDialogueRole(role: string) {
   return DIALOGUE_ROLES.has(role.toLowerCase())
+}
+
+function isProcessMessage(message: MessageItem) {
+  if (!isDialogueRole(message.role)) return true
+  return PROCESS_CONTENT_RE.test(message.content.trimStart())
 }
 
 type MessageSegment = { kind: 'dialogue' | 'process'; messages: MessageItem[]; roles: string[] }
@@ -2717,10 +2798,31 @@ type MessageSegment = { kind: 'dialogue' | 'process'; messages: MessageItem[]; r
 // 消息正文按 Markdown 渲染:代码块/列表/表格对技术对话至关重要。
 const markdownPlugins = [remarkGfm]
 
+// 超长消息默认只渲染前面一段,展开才渲染全文(也显著降低超长对话的渲染成本)。
+const LONG_TEXT_LIMIT = 1600
+const LONG_TEXT_PREVIEW = 900
+
+function clipContent(content: string, limit: number) {
+  let cut = content.slice(0, limit)
+  const lastBreak = Math.max(cut.lastIndexOf('\n'), cut.lastIndexOf(' '))
+  if (lastBreak > limit * 0.6) cut = cut.slice(0, lastBreak)
+  // 截断点落在代码块中间时补上围栏,避免后面的正文全被当成代码渲染。
+  if (((cut.match(/```/g) ?? []).length) % 2 === 1) cut += '\n```'
+  return cut
+}
+
 function MessageBody({ content }: { content: string }) {
+  const [expanded, setExpanded] = useState(false)
+  const tooLong = content.length > LONG_TEXT_LIMIT
+  const shown = tooLong && !expanded ? clipContent(content, LONG_TEXT_PREVIEW) : content
   return (
     <div className="message-body">
-      <ReactMarkdown remarkPlugins={markdownPlugins}>{content}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={markdownPlugins}>{shown}</ReactMarkdown>
+      {tooLong && (
+        <button className="linklike expand-toggle" type="button" onClick={() => setExpanded((current) => !current)}>
+          {expanded ? '▲ 收起长文本' : `▼ 展开全文（共 ${content.length} 字）`}
+        </button>
+      )}
     </div>
   )
 }
@@ -2728,7 +2830,7 @@ function MessageBody({ content }: { content: string }) {
 function segmentMessages(messages: MessageItem[]): MessageSegment[] {
   const segments: MessageSegment[] = []
   for (const message of messages) {
-    const kind = isDialogueRole(message.role) ? 'dialogue' : 'process'
+    const kind = isProcessMessage(message) ? 'process' : 'dialogue'
     const last = segments[segments.length - 1]
     if (last && last.kind === kind) {
       last.messages.push(message)
@@ -3010,6 +3112,8 @@ function roleName(role: string) {
     tool: '工具',
     tool_result: '工具结果',
     reasoning: '推理',
+    sidechain: '子代理',
+    developer: '开发者指令',
     document: '文档',
   }
   return names[role] ?? role

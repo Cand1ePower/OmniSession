@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -114,23 +115,31 @@ def _parse_jsonl_session(
     for line_number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
         if not line.strip():
             continue
-        raw = json.loads(line)
+        try:
+            raw = json.loads(line)
+        except json.JSONDecodeError:
+            # 单行损坏(写入被截断等)不该废掉整场会话,跳过继续。
+            continue
         if not isinstance(raw, dict):
             continue
         if source_kind == "codex":
-            extracted, meta = _codex_record_to_message(raw, len(messages))
+            extracted_list, meta = _codex_record_to_messages(raw, len(messages))
         else:
-            extracted, meta = _claude_code_record_to_message(raw, len(messages))
+            extracted_list, meta = _claude_code_record_to_messages(raw, len(messages))
         if meta:
             metadata.update({key: value for key, value in meta.items() if value not in (None, "")})
             session_id = safe_text(meta.get("session_id")) or session_id
             created_at = created_at or timestamp_to_iso(meta.get("created_at"))
-        if extracted:
-            messages.append(extracted)
-            updated_at = extracted.created_at or updated_at
+        if extracted_list:
+            for extracted in extracted_list:
+                messages.append(extracted)
+                updated_at = extracted.created_at or updated_at
         elif raw.get("timestamp"):
             updated_at = timestamp_to_iso(raw.get("timestamp")) or updated_at
         metadata.setdefault("line_count", line_number)
+
+    if source_kind == "codex":
+        _promote_codex_event_dialogue(messages)
 
     # 优先用会话索引里的真实标题(Codex thread_name / Claude Code session name),
     # 没有再回退到首句消息。
@@ -157,12 +166,12 @@ def _parse_jsonl_session(
     )
 
 
-def _codex_record_to_message(raw: dict[str, Any], ordinal: int):
+def _codex_record_to_messages(raw: dict[str, Any], ordinal: int):
     timestamp = timestamp_to_iso(raw.get("timestamp"))
     payload = raw.get("payload") if isinstance(raw.get("payload"), dict) else {}
     record_type = safe_text(raw.get("type"))
     if record_type == "session_meta":
-        return None, {
+        return [], {
             "session_id": payload.get("id"),
             "created_at": payload.get("timestamp"),
             "cwd": payload.get("cwd"),
@@ -172,45 +181,98 @@ def _codex_record_to_message(raw: dict[str, Any], ordinal: int):
         }
     if record_type == "response_item":
         item = payload
-        role = safe_text(item.get("role")) or safe_text(item.get("type"))
+        role = _normalize_agent_role(safe_text(item.get("role")) or safe_text(item.get("type")))
         content = _content_to_text(item.get("content") or item.get("arguments") or item)
-        return _agent_message(raw, ordinal, role=_normalize_agent_role(role), content=content, created_at=timestamp), {}
+        # 环境上下文/权限说明等注入型 user 消息不是用户真实输入,归为系统过程记录。
+        if role == "user" and _looks_like_internal_context(_strip_agent_prefix(content)):
+            role = "system"
+        return [_agent_message(raw, ordinal, role=role, content=content, created_at=timestamp)], {}
     if record_type == "event_msg":
         event_type = safe_text(payload.get("type")) or "event"
         content = _content_to_text(payload)
-        return _agent_message(raw, ordinal, role=f"event:{event_type}", content=content, created_at=timestamp), {}
-    return None, {}
+        return [_agent_message(raw, ordinal, role=f"event:{event_type}", content=content, created_at=timestamp)], {}
+    return [], {}
 
 
-def _claude_code_record_to_message(raw: dict[str, Any], ordinal: int):
+def _promote_codex_event_dialogue(messages: list) -> None:
+    """老格式 Codex 会话可能只有 event_msg 没有 response_item:
+    如果整场没有 user/assistant 主线消息,把 user_message/agent_message 事件提升为对话主线。"""
+    if any(message.role in ("user", "assistant") for message in messages):
+        return
+    promoted_roles = {"event:user_message": "user", "event:agent_message": "assistant"}
+    for index, message in enumerate(messages):
+        promoted = promoted_roles.get(message.role)
+        if promoted:
+            messages[index] = replace(message, role=promoted)
+
+
+# Claude Code 消息内容块 → 角色:工具调用/结果与思考过程都不是"给用户看的对话",单独归类以便前端折叠。
+_TOOL_BLOCK_TYPES = {"tool_use", "server_tool_use", "mcp_tool_use"}
+_TOOL_RESULT_BLOCK_TYPES = {"tool_result", "mcp_tool_result", "web_search_tool_result", "code_execution_tool_result"}
+_THINKING_BLOCK_TYPES = {"thinking", "redacted_thinking"}
+
+
+def _block_role(block_type: str, base_role: str) -> str:
+    if block_type in _TOOL_BLOCK_TYPES:
+        return "tool"
+    if block_type in _TOOL_RESULT_BLOCK_TYPES:
+        return "tool_result"
+    if block_type in _THINKING_BLOCK_TYPES:
+        return "reasoning"
+    return base_role
+
+
+def _split_content_by_role(value: Any, base_role: str) -> list[tuple[str, str]]:
+    """把一条记录的内容按块类型拆成 (role, text) 片段:同类相邻块合并,顺序保持。"""
+    if not isinstance(value, list):
+        return [(base_role, _content_to_text(value))]
+    parts: list[tuple[str, list[Any]]] = []
+    for item in value:
+        role = _block_role(safe_text(item.get("type")), base_role) if isinstance(item, dict) else base_role
+        if parts and parts[-1][0] == role:
+            parts[-1][1].append(item)
+        else:
+            parts.append((role, [item]))
+    return [(role, _content_to_text(items)) for role, items in parts]
+
+
+def _claude_code_record_to_messages(raw: dict[str, Any], ordinal: int):
     timestamp = timestamp_to_iso(raw.get("timestamp"))
     record_type = safe_text(raw.get("type"))
-    if record_type in {"mode", "permission-mode", "file-history-snapshot"}:
-        return None, {
-            "session_id": raw.get("sessionId"),
-            "cwd": raw.get("cwd"),
-            "git_branch": raw.get("gitBranch"),
-        }
-    if record_type in {"user", "assistant", "system", "summary"}:
-        message = raw.get("message") if isinstance(raw.get("message"), dict) else raw
-        role = safe_text(message.get("role")) or record_type
-        content = _content_to_text(message.get("content") or raw.get("content") or raw)
-        return _agent_message(raw, ordinal, role=_normalize_agent_role(role), content=content, created_at=timestamp), {
-            "session_id": raw.get("sessionId"),
-            "cwd": raw.get("cwd"),
-            "git_branch": raw.get("gitBranch"),
-        }
-    content = _content_to_text(raw)
-    return _agent_message(raw, ordinal, role=f"event:{record_type or 'unknown'}", content=content, created_at=timestamp), {
+    meta = {
         "session_id": raw.get("sessionId"),
         "cwd": raw.get("cwd"),
         "git_branch": raw.get("gitBranch"),
     }
+    if record_type in {"mode", "permission-mode", "file-history-snapshot"}:
+        return [], meta
+    if record_type in {"user", "assistant", "system", "summary"}:
+        message = raw.get("message") if isinstance(raw.get("message"), dict) else raw
+        base_role = _normalize_agent_role(safe_text(message.get("role")) or record_type)
+        sidechain = bool(raw.get("isSidechain"))
+        is_meta = bool(raw.get("isMeta"))
+        extracted = []
+        for suffix, (role, content) in enumerate(_split_content_by_role(message.get("content") or raw.get("content") or raw, base_role)):
+            if not content:
+                continue
+            if role in ("user", "assistant"):
+                # 命令回显/系统注入不是用户真实输入;子代理(sidechain)对话属于执行过程。
+                if is_meta or _looks_like_internal_context(content):
+                    role = "system"
+                elif sidechain:
+                    role = "sidechain"
+            extracted.append(
+                _agent_message(raw, ordinal + len(extracted), role=role, content=content, created_at=timestamp, id_suffix=suffix)
+            )
+        return extracted, meta
+    content = _content_to_text(raw)
+    return [_agent_message(raw, ordinal, role=f"event:{record_type or 'unknown'}", content=content, created_at=timestamp)], meta
 
 
-def _agent_message(raw: dict[str, Any], ordinal: int, *, role: str, content: str, created_at: str | None):
+def _agent_message(raw: dict[str, Any], ordinal: int, *, role: str, content: str, created_at: str | None, id_suffix: int = 0):
+    source_id = safe_text(raw.get("uuid") or raw.get("id") or raw.get("turn_id")) or hash_text(json.dumps(raw, sort_keys=True))[:24]
     return make_message(
-        source_message_id=safe_text(raw.get("uuid") or raw.get("id") or raw.get("turn_id")) or hash_text(json.dumps(raw, sort_keys=True))[:24],
+        source_message_id=source_id if not id_suffix else f"{source_id}#{id_suffix}",
         ordinal=ordinal,
         role=role,
         content=content,
@@ -246,7 +308,7 @@ def _content_to_text(value: Any) -> str:
                 parts.append(_content_to_text(item))
         return "\n\n".join(part for part in parts if part).strip()
     if isinstance(value, dict):
-        for key in ("text", "content", "message", "command", "output", "error"):
+        for key in ("text", "content", "message", "summary", "command", "output", "error"):
             text = _content_to_text(value.get(key))
             if text:
                 return text
@@ -258,9 +320,9 @@ def _normalize_agent_role(role: str) -> str:
     lowered = role.lower()
     if lowered in {"assistant", "user", "system"}:
         return lowered
-    if lowered in {"function_call", "tool_call"}:
+    if lowered in {"function_call", "tool_call", "tool_use", "web_search_call"} or lowered.endswith("_call"):
         return "tool"
-    if lowered in {"function_call_output", "tool_result"}:
+    if lowered in {"function_call_output", "tool_result"} or lowered.endswith("_call_output") or lowered.endswith("_output"):
         return "tool_result"
     return lowered or "event"
 
@@ -300,6 +362,11 @@ def _looks_like_internal_context(text: str) -> bool:
         "<local-command-caveat",
         "<command-message",
         "<command-name",
+        "<system-reminder",
+        "<task-notification",
+        "<user_instructions",
+        "<user-memories",
+        "caveat: the messages below",
         "base directory for this skill:",
     )
     return stripped.startswith(internal_prefixes)
