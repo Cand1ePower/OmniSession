@@ -490,6 +490,10 @@ select:disabled {
   grid-template-columns: repeat(5, minmax(100px, 1fr));
 }
 
+.stats-grid.dashboard-stats {
+  grid-template-columns: repeat(4, minmax(150px, 1fr));
+}
+
 .stat-card {
   display: grid;
   gap: 10px;
@@ -536,6 +540,13 @@ select:disabled {
 
 .two-column {
   grid-template-columns: 1.2fr 0.8fr;
+}
+
+.overview-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
 }
 
 /* Panels */
@@ -776,8 +787,14 @@ select:disabled {
 .review-view {
   display: grid;
   gap: 20px;
-  max-width: 1360px;
+  width: min(100%, 1480px);
+  margin-inline: auto;
   animation: page-in 280ms var(--ease);
+}
+
+.review-view > .page-grid {
+  width: 100%;
+  max-width: none;
 }
 
 .review-tabs {
@@ -790,47 +807,116 @@ select:disabled {
   font-size: 13px;
 }
 
-/* Trend / tag table */
-.trend{
+/* Trend chart */
+.trend-chart {
   display: grid;
-  gap: 6px;
+  gap: 14px;
+  min-width: 0;
 }
 
-.trend-row{
-  grid-template-columns: 100px 1fr 48px auto;
+.trend-legend {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-}
-
-.trend-row {
-  display: grid;
-  gap: 10px;
-  padding: 4px 0;
-}
-
-.trend-row span,
-.trend-row strong{
-  color: var(--muted);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.trend-row strong {
+  gap: 8px 16px;
   color: var(--text-secondary);
-  font-weight: 550;
+  font-size: 12px;
 }
 
-.trend-row div{
-  height: 4px;
-  overflow: hidden;
-  border-radius: var(--radius-pill);
-  background: rgba(255, 255, 255, 0.06);
+.trend-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
 }
 
-.trend-row i{
+.trend-legend small {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.trend-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.trend-scroll {
+  min-width: 0;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  scrollbar-width: thin;
+}
+
+.trend-columns {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(28px, 1fr);
+  gap: 6px;
+  height: 242px;
+  padding: 10px 8px 0;
+  border-bottom: 1px solid var(--line);
+  background: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 47px,
+    rgba(255, 255, 255, 0.045) 48px,
+    transparent 49px
+  );
+}
+
+.trend-column {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) 28px;
+  gap: 7px;
+  min-width: 0;
+}
+
+.trend-bars {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 3px;
+  min-height: 0;
+}
+
+.trend-bar {
   display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: rgba(255, 255, 255, 0.45);
+  width: clamp(4px, 22%, 13px);
+  min-height: 0;
+  border-radius: 3px 3px 1px 1px;
+  transition: opacity 160ms var(--ease), filter 160ms var(--ease);
+}
+
+.trend-bar:hover {
+  opacity: 0.82;
+  filter: brightness(1.18);
+}
+
+.trend-swatch.conversations,
+.trend-bar.conversations {
+  background: var(--accent);
+}
+
+.trend-swatch.users,
+.trend-bar.users {
+  background: var(--info);
+}
+
+.trend-swatch.assistants,
+.trend-bar.assistants {
+  background: var(--ok);
+}
+
+.trend-axis-label {
+  overflow: visible;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.2;
+  text-align: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Filters / forms */
@@ -2365,12 +2451,14 @@ mark {
   }
 
   .stats-grid,
+  .stats-grid.dashboard-stats,
   .stats-grid.compact {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .two-column,
   .three-column,
+  .overview-columns,
   .reports-layout,
   .debug-columns {
     grid-template-columns: 1fr;
@@ -2422,6 +2510,7 @@ mark {
   }
 
   .stats-grid,
+  .stats-grid.dashboard-stats,
   .stats-grid.compact,
   .edit-grid {
     grid-template-columns: 1fr;
@@ -2435,9 +2524,13 @@ mark {
     font-size: 22px;
   }
 
-  .trend-row{
-    grid-template-columns: 1fr;
-    align-items: stretch;
+  .trend-legend small {
+    flex-basis: 100%;
+    margin-left: 0;
+  }
+
+  .trend-columns {
+    height: 210px;
   }
 
   .panel,

@@ -1259,22 +1259,51 @@ def source_sync_status(connection: sqlite3.Connection) -> list[dict]:
 
 def time_trend_statistics(connection: sqlite3.Connection, *, bucket: str) -> list[sqlite3.Row]:
     if bucket == "12m":
-        range_sql = "date('now', 'start of month', '-11 months')"
+        first_period_sql = "strftime('%Y-%m', date('now', 'start of month', '-11 months'))"
+        next_period_sql = "strftime('%Y-%m', date(period || '-01', '+1 month'))"
+        last_period_sql = "strftime('%Y-%m', 'now')"
         period_sql = "strftime('%Y-%m', COALESCE(created_at, imported_at))"
+        range_sql = "date('now', 'start of month', '-11 months')"
     elif bucket == "30d":
+        first_period_sql = "date('now', '-29 days')"
+        next_period_sql = "date(period, '+1 day')"
+        last_period_sql = "date('now')"
         range_sql = "date('now', '-29 days')"
         period_sql = "date(COALESCE(created_at, imported_at))"
     else:
+        first_period_sql = "date('now', '-6 days')"
+        next_period_sql = "date(period, '+1 day')"
+        last_period_sql = "date('now')"
         range_sql = "date('now', '-6 days')"
         period_sql = "date(COALESCE(created_at, imported_at))"
     return list(
         connection.execute(
             f"""
-            SELECT {period_sql} AS period, COUNT(*) AS conversation_count
-            FROM conversations
-            WHERE date(COALESCE(created_at, imported_at)) >= {range_sql}
-            GROUP BY period
-            ORDER BY period ASC
+            WITH RECURSIVE periods(period) AS (
+                SELECT {first_period_sql}
+                UNION ALL
+                SELECT {next_period_sql}
+                FROM periods
+                WHERE period < {last_period_sql}
+            ),
+            totals AS (
+                SELECT
+                    {period_sql} AS period,
+                    COUNT(*) AS conversation_count,
+                    COALESCE(SUM(user_message_count), 0) AS user_message_count,
+                    COALESCE(SUM(assistant_message_count), 0) AS assistant_message_count
+                FROM conversations
+                WHERE date(COALESCE(created_at, imported_at)) >= {range_sql}
+                GROUP BY period
+            )
+            SELECT
+                periods.period,
+                COALESCE(totals.conversation_count, 0) AS conversation_count,
+                COALESCE(totals.user_message_count, 0) AS user_message_count,
+                COALESCE(totals.assistant_message_count, 0) AS assistant_message_count
+            FROM periods
+            LEFT JOIN totals ON totals.period = periods.period
+            ORDER BY periods.period ASC
             """
         )
     )

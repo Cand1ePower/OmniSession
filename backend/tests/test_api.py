@@ -469,6 +469,9 @@ def test_dashboard_and_enhanced_list_use_normalized_fields(tmp_path: Path) -> No
     with zip_path.open("rb") as file:
         response = client.post("/api/imports/chatgpt", files={"file": ("chatgpt.zip", file, "application/zip")})
     assert response.status_code == 200
+    with get_connection(settings.database_path) as connection:
+        connection.execute("UPDATE conversations SET created_at = datetime('now'), updated_at = datetime('now')")
+        connection.commit()
 
     dashboard = client.get("/api/dashboard")
     assert dashboard.status_code == 200
@@ -478,6 +481,13 @@ def test_dashboard_and_enhanced_list_use_normalized_fields(tmp_path: Path) -> No
     assert dashboard_json["user_messages"] == 1
     assert dashboard_json["assistant_messages"] == 1
     assert dashboard_json["platforms"][0]["platform"] == "ChatGPT"
+    assert len(dashboard_json["trend_7d"]) == 7
+    assert len(dashboard_json["trend_30d"]) == 30
+    assert len(dashboard_json["trend_12m"]) == 12
+    assert dashboard_json["trend_7d"][-1]["conversation_count"] == 1
+    assert dashboard_json["trend_7d"][-1]["user_message_count"] == 1
+    assert dashboard_json["trend_7d"][-1]["assistant_message_count"] == 1
+    assert all(point["conversation_count"] == 0 for point in dashboard_json["trend_7d"][:-1])
 
     list_response = client.get("/api/conversations", params={"platform": "ChatGPT", "tag": "AI / RAG / Agent", "q": "FastAPI"})
     assert list_response.status_code == 200

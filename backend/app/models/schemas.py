@@ -292,6 +292,8 @@ class SourceSyncStatus(BaseModel):
 class TimeTrendPoint(BaseModel):
     period: str
     conversation_count: int
+    user_message_count: int
+    assistant_message_count: int
 
 
 class DashboardResponse(BaseModel):

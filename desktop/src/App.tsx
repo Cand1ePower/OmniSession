@@ -90,6 +90,8 @@ type PlatformStat = {
 type TimeTrendPoint = {
   period: string
   conversation_count: number
+  user_message_count: number
+  assistant_message_count: number
 }
 
 type SourceSyncStatus = {
@@ -470,7 +472,6 @@ function App() {
     [dashboard, conversations],
   )
   const trend = dashboard ? dashboard[`trend_${trendMode}`] : []
-  const trendMax = Math.max(1, ...trend.map((item) => item.conversation_count))
 
   function showNotice(message: string) {
     setNotice(message)
@@ -1117,7 +1118,6 @@ function App() {
             onTab={setReviewTab}
             dashboard={dashboard}
             trend={trend}
-            trendMax={trendMax}
             trendMode={trendMode}
             onTrendMode={setTrendMode}
             onPlatform={openPlatform}
@@ -1247,7 +1247,6 @@ function ReviewView({
   onTab,
   dashboard,
   trend,
-  trendMax,
   trendMode,
   onTrendMode,
   onPlatform,
@@ -1265,7 +1264,6 @@ function ReviewView({
   onTab: (tab: ReviewTab) => void
   dashboard: DashboardResponse | null
   trend: TimeTrendPoint[]
-  trendMax: number
   trendMode: '7d' | '30d' | '12m'
   onTrendMode: (mode: '7d' | '30d' | '12m') => void
   onPlatform: (platform: string) => void
@@ -1298,7 +1296,6 @@ function ReviewView({
           <DashboardView
             dashboard={dashboard}
             trend={trend}
-            trendMax={trendMax}
             trendMode={trendMode}
             onTrendMode={onTrendMode}
             onPlatform={onPlatform}
@@ -1327,7 +1324,6 @@ function ReviewView({
 function DashboardView({
   dashboard,
   trend,
-  trendMax,
   trendMode,
   onTrendMode,
   onPlatform,
@@ -1336,7 +1332,6 @@ function DashboardView({
 }: {
   dashboard: DashboardResponse
   trend: TimeTrendPoint[]
-  trendMax: number
   trendMode: '7d' | '30d' | '12m'
   onTrendMode: (mode: '7d' | '30d' | '12m') => void
   onPlatform: (platform: string) => void
@@ -1370,7 +1365,7 @@ function DashboardView({
         <EmptyState title="还没有导入数据" body="先进入导入数据页，导入 ChatGPT、Gemini、DeepSeek、Codex 或 Claude Code 对话。" />
       ) : (
         <>
-          <div className="stats-grid">
+          <div className="stats-grid dashboard-stats">
             {cards.map(([label, value]) => (
               <button className="stat-card" type="button" key={label}>
                 <span>{label}</span>
@@ -1379,7 +1374,22 @@ function DashboardView({
             ))}
           </div>
 
-          <div className="three-column">
+          <Panel
+            title="时间趋势"
+            action={
+              <div className="segmented">
+                {(['7d', '30d', '12m'] as const).map((mode) => (
+                  <button className={trendMode === mode ? 'active' : ''} type="button" key={mode} onClick={() => onTrendMode(mode)}>
+                    {mode === '7d' ? '7 天' : mode === '30d' ? '30 天' : '12 月'}
+                  </button>
+                ))}
+              </div>
+            }
+          >
+            <TrendChart trend={trend} mode={trendMode} />
+          </Panel>
+
+          <div className="overview-columns">
             <Panel title="平台">
               {dashboard.platforms.length ? (
                 <div className="platform-list">
@@ -1410,35 +1420,74 @@ function DashboardView({
               </div>
             </Panel>
           </div>
-
-          <Panel
-            title="时间趋势"
-            action={
-              <div className="segmented">
-                {(['7d', '30d', '12m'] as const).map((mode) => (
-                  <button className={trendMode === mode ? 'active' : ''} type="button" key={mode} onClick={() => onTrendMode(mode)}>
-                    {mode === '7d' ? '7 天' : mode === '30d' ? '30 天' : '12 月'}
-                  </button>
-                ))}
-              </div>
-            }
-          >
-            <div className="trend">
-              {trend.map((point) => (
-                <div className="trend-row" key={point.period}>
-                  <span>{point.period}</span>
-                  <div>
-                    <i style={{ inlineSize: `${Math.max(5, (point.conversation_count / trendMax) * 100)}%` }} />
-                  </div>
-                  <strong>{point.conversation_count}</strong>
-                </div>
-              ))}
-            </div>
-          </Panel>
         </>
       )}
     </section>
   )
+}
+
+function TrendChart({ trend, mode }: { trend: TimeTrendPoint[]; mode: '7d' | '30d' | '12m' }) {
+  const maxima = {
+    conversations: Math.max(1, ...trend.map((point) => point.conversation_count)),
+    users: Math.max(1, ...trend.map((point) => point.user_message_count)),
+    assistants: Math.max(1, ...trend.map((point) => point.assistant_message_count)),
+  }
+  const columnWidth = mode === '30d' ? 34 : mode === '12m' ? 60 : 76
+  const chartWidth = Math.max(560, trend.length * columnWidth)
+
+  return (
+    <div className="trend-chart">
+      <div className="trend-legend" aria-label="趋势图图例">
+        <span><i className="trend-swatch conversations" />对话数</span>
+        <span><i className="trend-swatch users" />用户消息数</span>
+        <span><i className="trend-swatch assistants" />AI 消息数</span>
+        <small>三项指标分别按自身峰值显示，悬停查看准确数量</small>
+      </div>
+      <div className="trend-scroll">
+        <div className="trend-columns" style={{ minWidth: `${chartWidth}px` }}>
+          {trend.map((point, index) => {
+            const label = trendAxisLabel(point.period, index, trend.length, mode)
+            return (
+              <div
+                className="trend-column"
+                key={point.period}
+                aria-label={`${point.period}：${point.conversation_count} 场对话，${point.user_message_count} 条用户消息，${point.assistant_message_count} 条 AI 消息`}
+              >
+                <div className="trend-bars">
+                  <i
+                    className="trend-bar conversations"
+                    style={{ height: `${trendBarHeight(point.conversation_count, maxima.conversations)}%` }}
+                    title={`${point.period} · 对话数 ${point.conversation_count}`}
+                  />
+                  <i
+                    className="trend-bar users"
+                    style={{ height: `${trendBarHeight(point.user_message_count, maxima.users)}%` }}
+                    title={`${point.period} · 用户消息数 ${point.user_message_count}`}
+                  />
+                  <i
+                    className="trend-bar assistants"
+                    style={{ height: `${trendBarHeight(point.assistant_message_count, maxima.assistants)}%` }}
+                    title={`${point.period} · AI 消息数 ${point.assistant_message_count}`}
+                  />
+                </div>
+                <span className="trend-axis-label">{label}</span>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function trendBarHeight(value: number, maximum: number) {
+  return value <= 0 ? 0 : Math.max(4, (value / maximum) * 100)
+}
+
+function trendAxisLabel(period: string, index: number, total: number, mode: '7d' | '30d' | '12m') {
+  if (mode === '12m') return period.replace('-', '/')
+  if (mode === '30d' && index % 5 !== 0 && index !== total - 1) return ''
+  return period.slice(5).replace('-', '/')
 }
 
 function ConversationWorkspace({
