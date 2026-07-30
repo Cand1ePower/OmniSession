@@ -5,7 +5,7 @@ import re
 from dataclasses import replace
 from typing import Any
 
-from app.core.rules import apply_project_rules, apply_tag_rules
+from app.core.rules import apply_tag_rules
 from app.db.repository import ImportedConversation, ImportedMessage
 from app.importers.common import hash_json, safe_text, title_from_messages
 
@@ -61,8 +61,8 @@ def normalize_conversation(
     raw_content = _raw_content(conversation, fallback=clean_content)
     rule_text = " ".join([title, clean_content, conversation.summary or "", conversation.project or ""])
     tags = apply_tag_rules(rule_text, tag_rules)
-    project = conversation.project or apply_project_rules(rule_text, project_rules)
-    if not project and conversation.source_kind in ("codex", "claude_code"):
+    project = conversation.project
+    if conversation.source_kind in ("codex", "claude_code"):
         # 本机 agent 会话的工作目录就是天然的项目归属,比任何关键词规则都准。
         project = project_from_cwd(safe_text((conversation.metadata or {}).get("cwd")))
     user_count = sum(1 for message in messages if message.role == "user")

@@ -131,6 +131,7 @@ class ConversationListItem(BaseModel):
     assistant_message_count: int = 0
     tags: list[str] = Field(default_factory=list)
     project: str = ""
+    workspace_path: str = ""
     summary: str = ""
     analysis_status: str = "pending"
     analysis_error: str | None = None
@@ -139,8 +140,16 @@ class ConversationListItem(BaseModel):
     starred: bool = False
 
 
+class ConversationProjectGroup(BaseModel):
+    project: str = ""
+    workspace_path: str = ""
+    conversation_count: int
+    last_updated_at: str | None = None
+
+
 class ConversationPage(BaseModel):
     items: list[ConversationListItem] = Field(default_factory=list)
+    project_groups: list[ConversationProjectGroup] = Field(default_factory=list)
     total: int
     limit: int
     offset: int
@@ -547,6 +556,8 @@ class LLMSettings(BaseModel):
     timeout_seconds: int = 60
     api_key: str | None = None
     api_key_configured: bool = False
+    # PUT 专用:api_key 传空串表示"保持现有 key",所以清除要走显式标志。
+    clear_api_key: bool = False
 
 
 class EmbeddingSettings(BaseModel):
@@ -557,6 +568,7 @@ class EmbeddingSettings(BaseModel):
     dimensions: int = 0
     api_key: str | None = None
     api_key_configured: bool = False
+    clear_api_key: bool = False
 
 
 class AppSettings(BaseModel):
@@ -569,7 +581,6 @@ class AppSettings(BaseModel):
     embedding_provider: str = "local_hashing"
     embedding_model: str = "local-hashing-v1"
     analysis_concurrency: int = Field(default=1, ge=1, le=10)
-    privacy_local_first: bool = True
     backup_reminder_enabled: bool = True
     auto_weekly_report: bool = False
     auto_backup_enabled: bool = False
@@ -578,7 +589,6 @@ class AppSettings(BaseModel):
 
 class AppPreferences(BaseModel):
     analysis_concurrency: int = Field(default=1, ge=1, le=10)
-    privacy_local_first: bool = True
     backup_reminder_enabled: bool = True
     auto_weekly_report: bool = False
     auto_backup_enabled: bool = False

@@ -847,6 +847,10 @@ select:disabled {
   background: transparent;
 }
 
+.filters.local-agent-filters {
+  grid-template-columns: minmax(220px, 1.4fr) repeat(3, minmax(110px, 1fr));
+}
+
 .filters input,
 .filters select,
 .project-assign input,
@@ -903,6 +907,93 @@ select:disabled {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
   gap: 10px;
+}
+
+.project-collections {
+  display: grid;
+  gap: 8px;
+}
+
+.project-collection {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: var(--shadow-sm);
+}
+
+.project-collection.expanded {
+  border-color: var(--line-strong);
+  background: var(--panel-2);
+}
+
+.project-collection-toggle {
+  display: grid;
+  grid-template-columns: auto auto 1fr auto;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 14px;
+  color: var(--text);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+}
+
+.project-collection-toggle:hover {
+  background: var(--panel-hover);
+}
+
+.project-collection-toggle strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.project-count {
+  color: var(--muted);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.project-chevron {
+  justify-self: end;
+  width: 24px;
+  color: var(--muted);
+  font-size: 17px;
+  line-height: 1;
+  text-align: center;
+}
+
+.project-collection-body {
+  display: grid;
+  gap: 10px;
+  padding: 10px;
+  border-top: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.12);
+}
+
+.project-load-state {
+  padding: 18px 12px;
+  color: var(--muted);
+  font-size: 12.5px;
+  text-align: center;
+}
+
+.project-load-state.error-inline {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--danger);
+}
+
+.project-load-more {
+  justify-self: center;
 }
 
 .conversation-card,
@@ -1011,6 +1102,57 @@ select:disabled {
 .import-card.active {
   border-color: rgba(255, 255, 255, 0.2);
   box-shadow: var(--shadow);
+}
+
+.quick-import-panel {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+}
+
+.quick-import-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.quick-import-help {
+  font-size: 12px;
+}
+
+.debug-collapsed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 52px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: var(--shadow-sm);
+}
+
+.debug-collapsed > div {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  gap: 12px;
+}
+
+.debug-collapsed strong {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  font-size: 13.5px;
+}
+
+.debug-collapsed span {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .card-main {
@@ -1208,59 +1350,6 @@ select:disabled {
 
 .quality-samples p:first-of-type {
   color: var(--muted);
-}
-
-.rule-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.rule-toolbar label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.rules-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.rule-editor {
-  display: grid;
-  align-content: start;
-  gap: 8px;
-  min-width: 0;
-}
-
-.rule-editor header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.rule-editor article {
-  display: grid;
-  gap: 6px;
-  padding: 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--bg);
-}
-
-.rule-editor textarea {
-  min-height: 68px;
-  resize: vertical;
-  padding: 9px 11px;
-  color: var(--text);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xs);
-  background: var(--bg);
 }
 
 .asset-main{
@@ -2117,6 +2206,18 @@ mark {
   border-left: 2px solid var(--line);
 }
 
+/* AI 服务设置:多个数字输入排一行;label 里的"清除 Key"链接靠右 */
+.field-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+}
+
+.key-clear {
+  margin-left: 10px;
+  font-size: 12px;
+}
+
 /* 超长消息:默认只显示前段,展开/收起切换 */
 .expand-toggle {
   display: block;
@@ -2271,8 +2372,7 @@ mark {
   .two-column,
   .three-column,
   .reports-layout,
-  .debug-columns,
-  .rules-grid {
+  .debug-columns {
     grid-template-columns: 1fr;
   }
 
@@ -2359,6 +2459,30 @@ mark {
 
   .project-assign {
     grid-template-columns: 1fr;
+  }
+
+  .quick-import-bar,
+  .debug-collapsed {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .quick-import-bar .panel-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .debug-collapsed {
+    padding: 12px;
+  }
+
+  .debug-collapsed > div {
+    display: grid;
+    gap: 3px;
+  }
+
+  .debug-collapsed .compact-button {
+    align-self: flex-start;
   }
 
   .close,

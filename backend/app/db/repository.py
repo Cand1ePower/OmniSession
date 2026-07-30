@@ -333,6 +333,8 @@ def list_conversations(
     platform: str | None = None,
     tag: str | None = None,
     project: str | None = None,
+    project_missing: bool = False,
+    workspace_path: str | None = None,
     analysis_status: str | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
@@ -347,6 +349,8 @@ def list_conversations(
         platform=platform,
         tag=tag,
         project=project,
+        project_missing=project_missing,
+        workspace_path=workspace_path,
         analysis_status=analysis_status,
         start_date=start_date,
         end_date=end_date,
@@ -367,7 +371,7 @@ def list_conversations(
             f"""
             SELECT id, source_kind, platform, source_type, title, original_title,
                 created_at, updated_at, imported_at, message_count,
-                user_message_count, assistant_message_count, tags_json, project,
+                user_message_count, assistant_message_count, tags_json, project, metadata_json,
                 summary, analysis_status, analysis_error, import_status, import_error, starred
             FROM conversations
             {where}
@@ -386,6 +390,8 @@ def count_conversations(
     platform: str | None = None,
     tag: str | None = None,
     project: str | None = None,
+    project_missing: bool = False,
+    workspace_path: str | None = None,
     analysis_status: str | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
@@ -397,6 +403,8 @@ def count_conversations(
         platform=platform,
         tag=tag,
         project=project,
+        project_missing=project_missing,
+        workspace_path=workspace_path,
         analysis_status=analysis_status,
         start_date=start_date,
         end_date=end_date,
@@ -407,12 +415,90 @@ def count_conversations(
     return int(row["count"] if row is not None else 0)
 
 
+def conversation_project_groups(
+    connection: sqlite3.Connection,
+    *,
+    source_kind: str | None = None,
+    platform: str | None = None,
+    tag: str | None = None,
+    project: str | None = None,
+    project_missing: bool = False,
+    workspace_path: str | None = None,
+    analysis_status: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    query: str | None = None,
+    starred: bool | None = None,
+) -> list[dict]:
+    """按当前筛选口径统计本地 Agent 会话的项目分组。
+
+    分组计数独立于列表分页，前端折叠栏显示的是完整数量，不会随滚动加载跳变。
+    """
+    where, params = _conversation_filter_sql(
+        source_kind=source_kind,
+        platform=platform,
+        tag=tag,
+        project=project,
+        project_missing=project_missing,
+        workspace_path=workspace_path,
+        analysis_status=analysis_status,
+        start_date=start_date,
+        end_date=end_date,
+        query=query,
+        starred=starred,
+    )
+    local_agent_clause = "source_kind IN ('codex', 'claude_code')"
+    where = f"{where} AND {local_agent_clause}" if where else f"WHERE {local_agent_clause}"
+    groups: dict[str, dict] = {}
+    for row in connection.execute(
+        f"""
+        SELECT metadata_json, COALESCE(updated_at, created_at, imported_at) AS activity_at
+        FROM conversations
+        {where}
+        """,
+        params,
+    ):
+        try:
+            metadata = json.loads(row["metadata_json"] or "{}")
+        except (TypeError, json.JSONDecodeError):
+            metadata = {}
+        cwd = str(metadata.get("cwd") or "").strip().rstrip("\\/")
+        key = cwd.casefold()
+        group = groups.setdefault(
+            key,
+            {
+                "project": _workspace_name(cwd),
+                "workspace_path": cwd,
+                "conversation_count": 0,
+                "last_updated_at": None,
+            },
+        )
+        group["conversation_count"] += 1
+        activity_at = row["activity_at"]
+        if activity_at and (not group["last_updated_at"] or activity_at > group["last_updated_at"]):
+            group["last_updated_at"] = activity_at
+    return sorted(
+        groups.values(),
+        key=lambda item: (item["last_updated_at"] or "", item["workspace_path"].casefold()),
+        reverse=True,
+    )
+
+
+def _workspace_name(workspace_path: str) -> str:
+    parts = [part for part in re.split(r"[\\/]+", workspace_path) if part]
+    if not parts or (len(parts) == 1 and re.fullmatch(r"[A-Za-z]:", parts[0])):
+        return ""
+    return parts[-1]
+
+
 def _conversation_filter_sql(
     *,
     source_kind: str | None = None,
     platform: str | None = None,
     tag: str | None = None,
     project: str | None = None,
+    project_missing: bool = False,
+    workspace_path: str | None = None,
     analysis_status: str | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
@@ -435,6 +521,11 @@ def _conversation_filter_sql(
     if project:
         clauses.append("project = ?")
         params.append(project)
+    elif project_missing:
+        clauses.append("COALESCE(TRIM(project), '') = ''")
+    if workspace_path is not None:
+        clauses.append("LOWER(RTRIM(COALESCE(json_extract(metadata_json, '$.cwd'), ''), '\\/')) = LOWER(?)")
+        params.append(workspace_path.strip().rstrip("\\/"))
     if analysis_status:
         clauses.append("analysis_status = ?")
         params.append(analysis_status)
@@ -2155,12 +2246,15 @@ def get_llm_settings(connection: sqlite3.Connection) -> dict:
     return value
 
 
-def save_llm_settings(connection: sqlite3.Connection, *, value: dict) -> dict:
+def save_llm_settings(connection: sqlite3.Connection, *, value: dict, clear_api_key: bool = False) -> dict:
     current = get_llm_settings_private(connection)
     to_store = {**current, **value}
     to_store.pop("api_key_configured", None)
+    to_store.pop("clear_api_key", None)
     if value.get("api_key") == "":
         to_store["api_key"] = current.get("api_key", "")
+    if clear_api_key:
+        to_store["api_key"] = ""
     connection.execute(
         """
         INSERT INTO app_settings(key, value_json, updated_at)
@@ -2205,10 +2299,11 @@ def get_embedding_settings(connection: sqlite3.Connection) -> dict:
     return value
 
 
-def save_embedding_settings(connection: sqlite3.Connection, *, value: dict) -> dict:
+def save_embedding_settings(connection: sqlite3.Connection, *, value: dict, clear_api_key: bool = False) -> dict:
     current = get_embedding_settings_private(connection)
     to_store = {**current, **value}
     to_store.pop("api_key_configured", None)
+    to_store.pop("clear_api_key", None)
     if to_store.get("provider") == "local_hashing":
         to_store["base_url"] = ""
         to_store["model"] = "local-hashing-v1"
@@ -2216,6 +2311,8 @@ def save_embedding_settings(connection: sqlite3.Connection, *, value: dict) -> d
         to_store["dimensions"] = 0
     elif value.get("api_key") == "":
         to_store["api_key"] = current.get("api_key", "")
+    if clear_api_key:
+        to_store["api_key"] = ""
     connection.execute(
         """
         INSERT INTO app_settings(key, value_json, updated_at)
@@ -2238,7 +2335,6 @@ def get_app_preferences(connection: sqlite3.Connection) -> dict:
             value = {}
     return {
         "analysis_concurrency": max(1, min(int(value.get("analysis_concurrency", 1) or 1), 10)),
-        "privacy_local_first": bool(value.get("privacy_local_first", True)),
         "backup_reminder_enabled": bool(value.get("backup_reminder_enabled", True)),
         "auto_weekly_report": bool(value.get("auto_weekly_report", False)),
         "auto_backup_enabled": bool(value.get("auto_backup_enabled", False)),
@@ -2251,7 +2347,6 @@ def save_app_preferences(connection: sqlite3.Connection, *, value: dict) -> dict
     analysis_concurrency = int(value.get("analysis_concurrency", current["analysis_concurrency"]) or 1)
     to_store = {
         "analysis_concurrency": max(1, min(analysis_concurrency, 10)),
-        "privacy_local_first": bool(value.get("privacy_local_first", current["privacy_local_first"])),
         "backup_reminder_enabled": bool(value.get("backup_reminder_enabled", current["backup_reminder_enabled"])),
         "auto_weekly_report": bool(value.get("auto_weekly_report", current["auto_weekly_report"])),
         "auto_backup_enabled": bool(value.get("auto_backup_enabled", current["auto_backup_enabled"])),

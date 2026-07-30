@@ -87,6 +87,84 @@ def test_import_and_read_conversation(tmp_path: Path) -> None:
     assert client.get("/api/conversations/page", params={"starred": True}).json()["total"] == 0
 
 
+def test_local_agent_project_groups_use_full_filtered_counts(tmp_path: Path) -> None:
+    settings.database_path = tmp_path / "agent-project-groups.sqlite3"
+    with get_connection(settings.database_path) as connection:
+        init_db(connection)
+        connection.execute(
+            "INSERT INTO sources(id, kind, name, original_path, file_hash) VALUES (1, 'codex', 'Codex', '', 'codex-source')"
+        )
+        connection.execute(
+            "INSERT INTO sources(id, kind, name, original_path, file_hash) VALUES (2, 'claude_code', 'Claude Code', '', 'claude-source')"
+        )
+
+        def add_agent_conversation(
+            source_id: int,
+            source_kind: str,
+            platform: str,
+            source_id_suffix: str,
+            project: str,
+            cwd: str,
+        ) -> None:
+            conversation = ImportedConversation(
+                source_kind=source_kind,
+                source_conversation_id=f"{source_kind}-{source_id_suffix}",
+                title=f"{platform} {source_id_suffix}",
+                created_at=f"2026-07-{20 + int(source_id_suffix)}T10:00:00+00:00",
+                updated_at=f"2026-07-{20 + int(source_id_suffix)}T10:00:00+00:00",
+                metadata={"cwd": cwd},
+                raw={},
+                content_hash=f"{source_kind}-{source_id_suffix}-hash",
+                platform=platform,
+                source_type="local_agent",
+                project=project,
+                messages=[
+                    ImportedMessage(
+                        None,
+                        0,
+                        "user",
+                        f"{platform} message {source_id_suffix}",
+                        None,
+                        {},
+                        {},
+                        f"{source_kind}-{source_id_suffix}-message",
+                    )
+                ],
+            )
+            assert insert_conversation(connection, source_id=source_id, conversation=conversation)
+
+        add_agent_conversation(1, "codex", "Codex", "1", "legacy-rule-name", r"Y:\LLM\ALL-ai-in")
+        add_agent_conversation(1, "codex", "Codex", "2", "legacy-rule-name", r"Y:\LLM\ALL-ai-in")
+        add_agent_conversation(1, "codex", "Codex", "3", "same-leaf", r"C:\Archive\ALL-ai-in")
+        add_agent_conversation(2, "claude_code", "Claude Code", "4", "wrong-project", r"Y:\CandlePower\flight")
+        connection.commit()
+
+    client = TestClient(app)
+    codex_page = client.get("/api/conversations/page", params={"platform": "Codex", "limit": 1}).json()
+    assert codex_page["total"] == 3
+    assert len(codex_page["items"]) == 1
+    assert {
+        row["workspace_path"]: (row["project"], row["conversation_count"])
+        for row in codex_page["project_groups"]
+    } == {
+        r"Y:\LLM\ALL-ai-in": ("ALL-ai-in", 2),
+        r"C:\Archive\ALL-ai-in": ("ALL-ai-in", 1),
+    }
+    assert codex_page["items"][0]["workspace_path"]
+
+    selected_directory = client.get(
+        "/api/conversations/page",
+        params={"platform": "Codex", "workspace_path": r"Y:\LLM\ALL-ai-in"},
+    ).json()
+    assert selected_directory["total"] == 2
+    assert all(item["workspace_path"] == r"Y:\LLM\ALL-ai-in" for item in selected_directory["items"])
+
+    claude_page = client.get("/api/conversations/page", params={"platform": "Claude Code"}).json()
+    assert claude_page["total"] == 1
+    assert claude_page["project_groups"][0]["project"] == "flight"
+    assert claude_page["project_groups"][0]["workspace_path"] == r"Y:\CandlePower\flight"
+
+
 def test_source_sync_status_reports_recent_import(tmp_path: Path) -> None:
     settings.database_path = tmp_path / "sync-status.sqlite3"
     with get_connection(settings.database_path) as connection:
@@ -278,13 +356,9 @@ def test_rule_settings_apply_to_imports_and_existing_conversations(tmp_path: Pat
         {"tag": "本地规则标签", "keywords": ["AcmeMemory"]},
         {"tag": "代码调试", "keywords": ["traceback"]},
     ]
-    project_rules = [{"project": "Acme 记忆系统", "keywords": ["AcmeMemory"]}]
     tag_response = client.put("/api/settings/tag-rules", json=tag_rules)
-    project_response = client.put("/api/settings/project-rules", json=project_rules)
     assert tag_response.status_code == 200
-    assert project_response.status_code == 200
     assert client.get("/api/settings/tag-rules").json()[0]["tag"] == "本地规则标签"
-    assert client.get("/api/settings/project-rules").json()[0]["project"] == "Acme 记忆系统"
 
     zip_path = tmp_path / "rules.zip"
     with zipfile.ZipFile(zip_path, "w") as archive:
@@ -309,7 +383,7 @@ def test_rule_settings_apply_to_imports_and_existing_conversations(tmp_path: Pat
     assert import_response.status_code == 200
     imported = client.get("/api/conversations").json()[0]
     assert imported["tags"] == ["本地规则标签"]
-    assert imported["project"] == "Acme 记忆系统"
+    assert imported["project"] == ""
 
     with get_connection(settings.database_path) as connection:
         connection.execute(
@@ -562,12 +636,11 @@ def test_tags_projects_analysis_queue_prompts_and_llm_settings(tmp_path: Path, m
 
     preferences = client.put(
         "/api/settings/app/preferences",
-        json={"analysis_concurrency": 3, "privacy_local_first": False, "backup_reminder_enabled": False},
+        json={"analysis_concurrency": 3, "backup_reminder_enabled": False},
     )
     assert preferences.status_code == 200
     assert preferences.json() == {
         "analysis_concurrency": 3,
-        "privacy_local_first": False,
         "backup_reminder_enabled": False,
         "auto_weekly_report": False,
         "auto_backup_enabled": False,
@@ -579,7 +652,6 @@ def test_tags_projects_analysis_queue_prompts_and_llm_settings(tmp_path: Path, m
     assert app_settings.json()["embedding_provider"] == "openai_compatible"
     assert app_settings.json()["embedding_model"] == "text-embedding-demo"
     assert app_settings.json()["analysis_concurrency"] == 3
-    assert app_settings.json()["privacy_local_first"] is False
     assert app_settings.json()["backup_reminder_enabled"] is False
 
     reset_embedding = client.put("/api/settings/embedding", json={"provider": "local_hashing"})
@@ -1035,7 +1107,7 @@ def test_review_report_v1_contains_statistics_sections(tmp_path: Path) -> None:
     # 偏好开关往返 + 自动周报。
     put = client.put(
         "/api/settings/app/preferences",
-        json={"analysis_concurrency": 1, "privacy_local_first": True, "backup_reminder_enabled": True, "auto_weekly_report": True},
+        json={"analysis_concurrency": 1, "backup_reminder_enabled": True, "auto_weekly_report": True},
     )
     assert put.status_code == 200
     assert put.json()["auto_weekly_report"] is True
@@ -1291,7 +1363,6 @@ def test_auto_backup_creates_rolls_and_respects_interval(tmp_path: Path) -> None
         "/api/settings/app/preferences",
         json={
             "analysis_concurrency": 1,
-            "privacy_local_first": True,
             "backup_reminder_enabled": True,
             "auto_weekly_report": False,
             "auto_backup_enabled": True,

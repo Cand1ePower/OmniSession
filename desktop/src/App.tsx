@@ -37,6 +37,7 @@ type ConversationListItem = {
   assistant_message_count: number
   tags: string[]
   project: string
+  workspace_path?: string
   summary: string
   analysis_status: string
   analysis_error?: string | null
@@ -47,10 +48,18 @@ type ConversationListItem = {
 
 type ConversationPage = {
   items: ConversationListItem[]
+  project_groups?: ConversationProjectGroup[]
   total: number
   limit: number
   offset: number
   has_more: boolean
+}
+
+type ConversationProjectGroup = {
+  project: string
+  workspace_path?: string
+  conversation_count: number
+  last_updated_at?: string | null
 }
 
 type MessageItem = {
@@ -253,6 +262,7 @@ type LLMSettings = {
   timeout_seconds: number
   api_key?: string | null
   api_key_configured: boolean
+  clear_api_key?: boolean
 }
 
 type EmbeddingSettings = {
@@ -263,6 +273,14 @@ type EmbeddingSettings = {
   dimensions: number
   api_key?: string | null
   api_key_configured: boolean
+  clear_api_key?: boolean
+}
+
+type ConfigValidation = {
+  ok: boolean
+  provider: string
+  model: string
+  message: string
 }
 
 type AppSettings = {
@@ -275,7 +293,6 @@ type AppSettings = {
   embedding_provider: string
   embedding_model: string
   analysis_concurrency: number
-  privacy_local_first: boolean
   backup_reminder_enabled: boolean
   auto_weekly_report: boolean
   auto_backup_enabled: boolean
@@ -284,7 +301,6 @@ type AppSettings = {
 
 type AppPreferences = {
   analysis_concurrency: number
-  privacy_local_first: boolean
   backup_reminder_enabled: boolean
   auto_weekly_report: boolean
   auto_backup_enabled: boolean
@@ -317,18 +333,6 @@ type DataQualityRepairResponse = {
   changed_conversations: number
   changed_fields: number
   report: DataQualityReport
-}
-
-type ProjectRule = {
-  project: string
-  keywords: string[]
-}
-
-type RuleApplyResponse = {
-  scanned_conversations: number
-  updated_conversations: number
-  updated_tags: number
-  updated_projects: number
 }
 
 type Provider = {
@@ -416,6 +420,7 @@ function App() {
   const [health, setHealth] = useState<'checking' | 'ok' | 'offline'>('checking')
   const [dashboard, setDashboard] = useState<DashboardResponse | null>(null)
   const [conversations, setConversations] = useState<ConversationListItem[]>([])
+  const [conversationProjectGroups, setConversationProjectGroups] = useState<ConversationProjectGroup[]>([])
   const [conversationTotal, setConversationTotal] = useState(0)
   const [conversationHasMore, setConversationHasMore] = useState(false)
   const [projects, setProjects] = useState<ProjectSummary[]>([])
@@ -434,8 +439,6 @@ function App() {
   const [appSettings, setAppSettings] = useState<AppSettings | null>(null)
   const [backupInfo, setBackupInfo] = useState<BackupInfo | null>(null)
   const [dataQuality, setDataQuality] = useState<DataQualityReport | null>(null)
-  const [projectRules, setProjectRules] = useState<ProjectRule[]>([])
-  const [ruleApplyResult, setRuleApplyResult] = useState<RuleApplyResponse | null>(null)
   const [detail, setDetail] = useState<ConversationDetail | null>(null)
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [platformFilter, setPlatformFilter] = useState('')
@@ -454,9 +457,9 @@ function App() {
   const [generatingReport, setGeneratingReport] = useState<'daily' | 'weekly' | 'monthly' | null>(null)
   const [restoringBackup, setRestoringBackup] = useState(false)
   const [repairingDataQuality, setRepairingDataQuality] = useState<'preview' | 'apply' | null>(null)
-  const [savingRules, setSavingRules] = useState(false)
-  const [applyingRules, setApplyingRules] = useState(false)
   const [savingPreferences, setSavingPreferences] = useState(false)
+  const [savingAI, setSavingAI] = useState<'llm' | 'embedding' | null>(null)
+  const [testingAI, setTestingAI] = useState<'llm' | 'embedding' | null>(null)
   const [exportingBackup, setExportingBackup] = useState(false)
   const [loadingMoreConversations, setLoadingMoreConversations] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -489,7 +492,6 @@ function App() {
         loadAppSettings(),
         loadBackupInfo(),
         loadDataQuality(),
-        loadRules(),
         loadDebugSnapshot(),
       ])
     } catch (cause) {
@@ -516,7 +518,12 @@ function App() {
 
   async function loadConversations(options: { append?: boolean } = {}) {
     const offset = options.append ? conversations.length : 0
-    const params = new URLSearchParams({ limit: String(conversationPageSize), offset: String(offset), sort })
+    const localAgentPlatform = platformFilter === 'Codex' || platformFilter === 'Claude Code'
+    const params = new URLSearchParams({
+      limit: String(localAgentPlatform ? 200 : conversationPageSize),
+      offset: String(offset),
+      sort,
+    })
     if (platformFilter) params.set('platform', platformFilter)
     if (projectFilter) params.set('project', projectFilter)
     if (starredOnly) params.set('starred', 'true')
@@ -525,6 +532,11 @@ function App() {
     if (!response.ok) throw new Error(`对话列表请求失败：${response.status}`)
     const page = (await response.json()) as ConversationPage
     setConversations((current) => (options.append ? [...current, ...page.items] : page.items))
+    if (!options.append) {
+      setConversationProjectGroups(
+        page.project_groups?.length ? page.project_groups : workspaceGroupsFromItems(page.items),
+      )
+    }
     setConversationTotal(page.total)
     setConversationHasMore(page.has_more)
   }
@@ -633,32 +645,6 @@ function App() {
     setDataQuality((await response.json()) as DataQualityReport)
   }
 
-  async function loadRules() {
-    const projectResponse = await fetch(`${API_BASE}/settings/project-rules`)
-    if (!projectResponse.ok) throw new Error(`项目规则请求失败：${projectResponse.status}`)
-    setProjectRules((await projectResponse.json()) as ProjectRule[])
-  }
-
-  async function saveRules(nextProjectRules: ProjectRule[]) {
-    setSavingRules(true)
-    setError(null)
-    setNotice(null)
-    try {
-      const projectResponse = await fetch(`${API_BASE}/settings/project-rules`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(nextProjectRules),
-      })
-      if (!projectResponse.ok) throw new Error(`项目规则保存失败：${projectResponse.status}`)
-      setProjectRules((await projectResponse.json()) as ProjectRule[])
-      showNotice('规则已保存，后续导入会使用新的项目规则。')
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '规则保存失败')
-    } finally {
-      setSavingRules(false)
-    }
-  }
-
   async function saveAppPreferences(value: AppPreferences) {
     setSavingPreferences(true)
     setError(null)
@@ -680,29 +666,44 @@ function App() {
     }
   }
 
-  async function applyRules(overwriteProject: boolean) {
-    setApplyingRules(true)
+  async function saveAISettings(kind: 'llm' | 'embedding', value: Partial<LLMSettings> | Partial<EmbeddingSettings>) {
+    setSavingAI(kind)
     setError(null)
     setNotice(null)
     try {
-      const response = await fetch(`${API_BASE}/settings/rules/apply`, {
-        method: 'POST',
+      const response = await fetch(`${API_BASE}/settings/${kind}`, {
+        method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ limit: 5000, overwrite_tags: false, overwrite_project: overwriteProject }),
+        body: JSON.stringify(value),
       })
-      const data = (await response.json().catch(() => null)) as RuleApplyResponse | { detail?: string } | null
-      if (!response.ok) throw new Error(data && 'detail' in data ? data.detail : `规则应用失败：${response.status}`)
-      setRuleApplyResult(data as RuleApplyResponse)
-      await Promise.all([loadConversations(), loadProjects(), loadDashboard()])
-      if (selectedId) {
-        const detailResponse = await fetch(`${API_BASE}/conversations/${selectedId}`)
-        if (detailResponse.ok) setDetail((await detailResponse.json()) as ConversationDetail)
-      }
-      showNotice('规则已应用到已有对话。')
+      const data = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(data?.detail ?? `AI 服务设置保存失败：${response.status}`)
+      await loadAppSettings()
+      showNotice(kind === 'llm' ? 'LLM API 设置已保存。可点「测试连接」确认可用。' : 'Embedding 设置已保存。')
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '规则应用失败')
+      setError(cause instanceof Error ? cause.message : 'AI 服务设置保存失败')
     } finally {
-      setApplyingRules(false)
+      setSavingAI(null)
+    }
+  }
+
+  async function testAIConnection(kind: 'llm' | 'embedding') {
+    setTestingAI(kind)
+    setError(null)
+    setNotice(null)
+    try {
+      const response = await fetch(`${API_BASE}/settings/${kind}/validate?live=true`, { method: 'POST' })
+      const data = (await response.json().catch(() => null)) as ConfigValidation | null
+      if (!response.ok || !data) throw new Error(`连接测试请求失败：${response.status}`)
+      if (data.ok) {
+        showNotice(`✓ ${data.message}（${data.provider} / ${data.model}）`)
+      } else {
+        setError(`连接测试未通过：${data.message}`)
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '连接测试失败')
+    } finally {
+      setTestingAI(null)
     }
   }
 
@@ -1135,6 +1136,7 @@ function App() {
         {view === 'conversations' && (
           <ConversationWorkspace
             conversations={conversations}
+            projectGroups={conversationProjectGroups}
             total={conversationTotal}
             hasMore={conversationHasMore}
             loadingMore={loadingMoreConversations}
@@ -1179,19 +1181,17 @@ function App() {
           <SettingsView
             appSettings={appSettings}
             dataQuality={dataQuality}
-            projectRules={projectRules}
-            ruleApplyResult={ruleApplyResult}
             debugSnapshot={debugSnapshot}
             repairingDataQuality={repairingDataQuality}
-            savingRules={savingRules}
-            applyingRules={applyingRules}
             savingPreferences={savingPreferences}
+            savingAI={savingAI}
+            testingAI={testingAI}
             onRefreshDebug={() => void loadDebugSnapshot()}
             onRefreshDataQuality={() => void loadDataQuality()}
             onRepairMojibake={(dryRun) => void repairMojibake(dryRun)}
-            onSaveRules={(nextProjectRules) => void saveRules(nextProjectRules)}
-            onApplyRules={(overwriteProject) => void applyRules(overwriteProject)}
             onSavePreferences={(value) => void saveAppPreferences(value)}
+            onSaveAI={(kind, value) => void saveAISettings(kind, value)}
+            onTestAI={(kind) => void testAIConnection(kind)}
           />
         )}
 
@@ -1443,6 +1443,7 @@ function DashboardView({
 
 function ConversationWorkspace({
   conversations,
+  projectGroups,
   total,
   hasMore,
   loadingMore,
@@ -1464,6 +1465,7 @@ function ConversationWorkspace({
   onLoadMore,
 }: {
   conversations: ConversationListItem[]
+  projectGroups: ConversationProjectGroup[]
   total: number
   hasMore: boolean
   loadingMore: boolean
@@ -1492,9 +1494,16 @@ function ConversationWorkspace({
           <h2>对话库</h2>
         </div>
       </header>
-      <div className="filters">
+      <div className={`filters ${platformFilter === 'Codex' || platformFilter === 'Claude Code' ? 'local-agent-filters' : ''}`}>
         <input value={query} onChange={(event) => onQuery(event.target.value)} placeholder="搜索标题、内容、标签、项目、摘要" />
-        <select value={platformFilter} onChange={(event) => onPlatform(event.target.value)}>
+        <select
+          value={platformFilter}
+          onChange={(event) => {
+            const nextPlatform = event.target.value
+            onPlatform(nextPlatform)
+            if (nextPlatform === 'Codex' || nextPlatform === 'Claude Code') onProject('')
+          }}
+        >
           <option value="">全部平台</option>
           {platformNames.map((platform) => (
             <option key={platform} value={platform}>
@@ -1502,14 +1511,16 @@ function ConversationWorkspace({
             </option>
           ))}
         </select>
-        <select value={projectFilter} onChange={(event) => onProject(event.target.value)}>
-          <option value="">全部项目</option>
-          {projects.map((project) => (
-            <option key={project.name} value={project.name}>
-              {project.name}
-            </option>
-          ))}
-        </select>
+        {platformFilter !== 'Codex' && platformFilter !== 'Claude Code' && (
+          <select value={projectFilter} onChange={(event) => onProject(event.target.value)}>
+            <option value="">全部项目</option>
+            {projects.map((project) => (
+              <option key={project.name} value={project.name}>
+                {project.name}
+              </option>
+            ))}
+          </select>
+        )}
         <select value={sort} onChange={(event) => onSort(event.target.value)}>
           <option value="activity_desc">最近活动</option>
           <option value="created_desc">创建时间</option>
@@ -1528,10 +1539,14 @@ function ConversationWorkspace({
       </div>
       <ConversationList
         conversations={conversations}
+        projectGroups={projectGroups}
         total={total}
         hasMore={hasMore}
         loadingMore={loadingMore}
         query={query}
+        platformFilter={platformFilter}
+        starredOnly={starredOnly}
+        sort={sort}
         selectedId={selectedId}
         onSelect={onSelect}
         onToggleStar={onToggleStar}
@@ -1543,26 +1558,35 @@ function ConversationWorkspace({
 
 function ConversationList({
   conversations,
+  projectGroups,
   total,
   hasMore,
   loadingMore,
   query,
+  platformFilter,
+  starredOnly,
+  sort,
   selectedId,
   onSelect,
   onToggleStar,
   onLoadMore,
 }: {
   conversations: ConversationListItem[]
+  projectGroups: ConversationProjectGroup[]
   total: number
   hasMore: boolean
   loadingMore: boolean
   query: string
+  platformFilter: string
+  starredOnly: boolean
+  sort: string
   selectedId: number | null
   onSelect: (id: number) => void
   onToggleStar: (id: number, next: boolean) => void
   onLoadMore: () => void
 }) {
   const listSentinelRef = useRef<HTMLDivElement | null>(null)
+  const groupLocalAgentSessions = platformFilter === 'Codex' || platformFilter === 'Claude Code'
 
   // 触底自动翻页:哨兵进入视口就取下一页(按钮保留作为兜底)。
   useEffect(() => {
@@ -1579,6 +1603,29 @@ function ConversationList({
   }, [hasMore, loadingMore, conversations.length])
 
   if (!conversations.length) return <EmptyState title="没有匹配对话" body="换一个关键词，或者清空平台、标签和项目筛选。" />
+  if (groupLocalAgentSessions) {
+    const groupKey = [
+      platformFilter,
+      starredOnly ? 'starred' : 'all',
+      sort,
+      query,
+      projectGroups.map((item) => `${item.workspace_path ?? item.project}:${item.conversation_count}`).join('|'),
+    ].join('::')
+    return (
+      <AgentProjectCollections
+        key={groupKey}
+        groups={projectGroups}
+        total={total}
+        query={query}
+        platformFilter={platformFilter}
+        starredOnly={starredOnly}
+        sort={sort}
+        selectedId={selectedId}
+        onSelect={onSelect}
+        onToggleStar={onToggleStar}
+      />
+    )
+  }
   return (
     <>
       <div className="list-toolbar">
@@ -1591,29 +1638,14 @@ function ConversationList({
       </div>
       <div className="conversation-grid">
         {conversations.map((item) => (
-          <article className={`conversation-card ${item.id === selectedId ? 'selected' : ''}`} key={item.id}>
-            <button
-              type="button"
-              className={`star-toggle ${item.starred ? 'on' : ''}`}
-              title={item.starred ? '取消收藏' : '收藏'}
-              onClick={(event) => {
-                event.stopPropagation()
-                onToggleStar(item.id, !item.starred)
-              }}
-            >
-              {item.starred ? '★' : '☆'}
-            </button>
-            <button type="button" className="card-main" onClick={() => onSelect(item.id)}>
-              <h3>{highlight(item.title, query)}</h3>
-              <p>{highlight(item.summary || item.original_title || '暂无摘要，打开详情查看完整原始消息。', query)}</p>
-            </button>
-            <div className="card-meta">
-              <span>{item.platform}</span>
-              <span>{item.message_count} 条</span>
-              <span>{item.project || '未归档'}</span>
-              <span>{formatDate(item.updated_at ?? item.created_at ?? item.imported_at)}</span>
-            </div>
-          </article>
+          <ConversationCard
+            item={item}
+            query={query}
+            selectedId={selectedId}
+            onSelect={onSelect}
+            onToggleStar={onToggleStar}
+            key={item.id}
+          />
         ))}
       </div>
       {hasMore && (
@@ -1622,6 +1654,230 @@ function ConversationList({
         </div>
       )}
     </>
+  )
+}
+
+type AgentProjectPageState = {
+  items: ConversationListItem[]
+  hasMore: boolean
+  loading: boolean
+  error: string | null
+}
+
+function AgentProjectCollections({
+  groups,
+  total,
+  query,
+  platformFilter,
+  starredOnly,
+  sort,
+  selectedId,
+  onSelect,
+  onToggleStar,
+}: {
+  groups: ConversationProjectGroup[]
+  total: number
+  query: string
+  platformFilter: string
+  starredOnly: boolean
+  sort: string
+  selectedId: number | null
+  onSelect: (id: number) => void
+  onToggleStar: (id: number, next: boolean) => void
+}) {
+  const [expandedProjects, setExpandedProjects] = useState<Set<string>>(new Set())
+  const [projectPages, setProjectPages] = useState<Record<string, AgentProjectPageState>>({})
+
+  async function loadProject(group: ConversationProjectGroup, append = false) {
+    const projectKey = group.workspace_path
+      ? `workspace:${group.workspace_path.toLocaleLowerCase()}`
+      : `project:${group.project.toLocaleLowerCase() || '__unassigned__'}`
+    const currentPage = projectPages[projectKey]
+    if (currentPage?.loading) return
+    setProjectPages((current) => ({
+      ...current,
+      [projectKey]: {
+        items: current[projectKey]?.items ?? [],
+        hasMore: current[projectKey]?.hasMore ?? false,
+        loading: true,
+        error: null,
+      },
+    }))
+    try {
+      const offset = append ? currentPage?.items.length ?? 0 : 0
+      const params = new URLSearchParams({
+        platform: platformFilter,
+        limit: String(conversationPageSize),
+        offset: String(offset),
+        sort,
+      })
+      if (group.workspace_path) params.set('workspace_path', group.workspace_path)
+      else if (group.project) params.set('project', group.project)
+      else params.set('unassigned_project', 'true')
+      if (starredOnly) params.set('starred', 'true')
+      if (query.trim()) params.set('q', query.trim())
+      const response = await fetch(`${API_BASE}/conversations/page?${params}`)
+      if (!response.ok) throw new Error(`项目对话请求失败：${response.status}`)
+      const page = (await response.json()) as ConversationPage
+      setProjectPages((current) => ({
+        ...current,
+        [projectKey]: {
+          items: append ? [...(current[projectKey]?.items ?? []), ...page.items] : page.items,
+          hasMore: page.has_more,
+          loading: false,
+          error: null,
+        },
+      }))
+    } catch (cause) {
+      setProjectPages((current) => ({
+        ...current,
+        [projectKey]: {
+          items: current[projectKey]?.items ?? [],
+          hasMore: current[projectKey]?.hasMore ?? false,
+          loading: false,
+          error: cause instanceof Error ? cause.message : '项目对话加载失败',
+        },
+      }))
+    }
+  }
+
+  function toggleProject(group: ConversationProjectGroup) {
+    const projectKey = group.workspace_path
+      ? `workspace:${group.workspace_path.toLocaleLowerCase()}`
+      : `project:${group.project.toLocaleLowerCase() || '__unassigned__'}`
+    const opening = !expandedProjects.has(projectKey)
+    setExpandedProjects((current) => {
+      const next = new Set(current)
+      if (opening) next.add(projectKey)
+      else next.delete(projectKey)
+      return next
+    })
+    if (opening && !projectPages[projectKey]) void loadProject(group)
+  }
+
+  function toggleProjectStar(projectKey: string, id: number, next: boolean) {
+    onToggleStar(id, next)
+    setProjectPages((current) => {
+      const page = current[projectKey]
+      if (!page) return current
+      const items = starredOnly && !next
+        ? page.items.filter((item) => item.id !== id)
+        : page.items.map((item) => (item.id === id ? { ...item, starred: next } : item))
+      return { ...current, [projectKey]: { ...page, items } }
+    })
+  }
+
+  return (
+    <>
+      <div className="list-toolbar">
+        <span>共 {total} 场，按 {groups.length} 个项目收纳。项目默认折叠。</span>
+      </div>
+      <div className="project-collections">
+        {groups.map((group) => {
+          const projectKey = group.workspace_path
+            ? `workspace:${group.workspace_path.toLocaleLowerCase()}`
+            : `project:${group.project.toLocaleLowerCase() || '__unassigned__'}`
+          const expanded = expandedProjects.has(projectKey)
+          const page = projectPages[projectKey]
+          return (
+            <section className={`project-collection ${expanded ? 'expanded' : ''}`} key={projectKey}>
+              <button
+                className="project-collection-toggle"
+                type="button"
+                aria-expanded={expanded}
+                title={group.workspace_path || undefined}
+                onClick={() => toggleProject(group)}
+              >
+                <strong>{group.project || '未归档'}</strong>
+                <span className="project-count">{group.conversation_count}</span>
+                <span className="project-chevron" aria-hidden>{expanded ? '⌃' : '⌄'}</span>
+              </button>
+              {expanded && (
+                <div className="project-collection-body">
+                  {page?.error ? (
+                    <div className="project-load-state error-inline">
+                      <span>{page.error}</span>
+                      <button className="secondary compact-button" type="button" onClick={() => void loadProject(group)}>
+                        重试
+                      </button>
+                    </div>
+                  ) : page?.items.length ? (
+                    <>
+                      <div className="conversation-grid">
+                        {page.items.map((item) => (
+                          <ConversationCard
+                            item={item}
+                            query={query}
+                            selectedId={selectedId}
+                            onSelect={onSelect}
+                            onToggleStar={(id, next) => toggleProjectStar(projectKey, id, next)}
+                            key={item.id}
+                          />
+                        ))}
+                      </div>
+                      {page.hasMore && (
+                        <button
+                          className="secondary compact-button project-load-more"
+                          type="button"
+                          disabled={page.loading}
+                          onClick={() => void loadProject(group, true)}
+                        >
+                          {page.loading ? '加载中...' : '继续加载'}
+                        </button>
+                      )}
+                    </>
+                  ) : page?.loading ? (
+                    <div className="project-load-state">正在加载项目对话...</div>
+                  ) : (
+                    <div className="project-load-state">这个项目下没有匹配的对话。</div>
+                  )}
+                </div>
+              )}
+            </section>
+          )
+        })}
+      </div>
+    </>
+  )
+}
+
+function ConversationCard({
+  item,
+  query,
+  selectedId,
+  onSelect,
+  onToggleStar,
+}: {
+  item: ConversationListItem
+  query: string
+  selectedId: number | null
+  onSelect: (id: number) => void
+  onToggleStar: (id: number, next: boolean) => void
+}) {
+  return (
+    <article className={`conversation-card ${item.id === selectedId ? 'selected' : ''}`}>
+      <button
+        type="button"
+        className={`star-toggle ${item.starred ? 'on' : ''}`}
+        title={item.starred ? '取消收藏' : '收藏'}
+        onClick={(event) => {
+          event.stopPropagation()
+          onToggleStar(item.id, !item.starred)
+        }}
+      >
+        {item.starred ? '★' : '☆'}
+      </button>
+      <button type="button" className="card-main" onClick={() => onSelect(item.id)}>
+        <h3>{highlight(item.title, query)}</h3>
+        <p>{highlight(item.summary || item.original_title || '暂无摘要，打开详情查看完整原始消息。', query)}</p>
+      </button>
+      <div className="card-meta">
+        <span>{item.platform}</span>
+        <span>{item.message_count} 条</span>
+        <span>{item.project || '未归档'}</span>
+        <span>{formatDate(item.updated_at ?? item.created_at ?? item.imported_at)}</span>
+      </div>
+    </article>
   )
 }
 
@@ -1796,70 +2052,99 @@ function SearchResultList({ results, query, onSelect }: { results: EnhancedSearc
 function SettingsView({
   appSettings,
   dataQuality,
-  projectRules,
-  ruleApplyResult,
   debugSnapshot,
   repairingDataQuality,
-  savingRules,
-  applyingRules,
   savingPreferences,
+  savingAI,
+  testingAI,
   onRefreshDebug,
   onRefreshDataQuality,
   onRepairMojibake,
-  onSaveRules,
-  onApplyRules,
   onSavePreferences,
+  onSaveAI,
+  onTestAI,
 }: {
   appSettings: AppSettings | null
   dataQuality: DataQualityReport | null
-  projectRules: ProjectRule[]
-  ruleApplyResult: RuleApplyResponse | null
   debugSnapshot: DebugSnapshot | null
   repairingDataQuality: 'preview' | 'apply' | null
-  savingRules: boolean
-  applyingRules: boolean
   savingPreferences: boolean
+  savingAI: 'llm' | 'embedding' | null
+  testingAI: 'llm' | 'embedding' | null
   onRefreshDebug: () => void
   onRefreshDataQuality: () => void
   onRepairMojibake: (dryRun: boolean) => void
-  onSaveRules: (projectRules: ProjectRule[]) => void
-  onApplyRules: (overwriteProject: boolean) => void
   onSavePreferences: (value: AppPreferences) => void
+  onSaveAI: (kind: 'llm' | 'embedding', value: Partial<LLMSettings> | Partial<EmbeddingSettings>) => void
+  onTestAI: (kind: 'llm' | 'embedding') => void
 }) {
-  const [projectRuleDrafts, setProjectRuleDrafts] = useState<ProjectRule[]>([])
-  const [overwriteProject, setOverwriteProject] = useState(false)
   const [showDebug, setShowDebug] = useState(false)
-  const [privacyLocalFirst, setPrivacyLocalFirst] = useState(true)
   const [backupReminderEnabled, setBackupReminderEnabled] = useState(true)
   const [autoWeeklyReport, setAutoWeeklyReport] = useState(false)
   const [autoBackupEnabled, setAutoBackupEnabled] = useState(false)
   const [backupDir, setBackupDir] = useState('')
-
-  useEffect(() => {
-    setProjectRuleDrafts(projectRules)
-  }, [projectRules])
+  // AI 服务(LLM / Embedding API)草稿。api_key 留空 = 保持已存 key 不变。
+  const [llmBaseUrl, setLlmBaseUrl] = useState('')
+  const [llmModel, setLlmModel] = useState('')
+  const [llmApiKey, setLlmApiKey] = useState('')
+  const [llmTemperature, setLlmTemperature] = useState('0.2')
+  const [llmMaxTokens, setLlmMaxTokens] = useState('1200')
+  const [llmTimeout, setLlmTimeout] = useState('60')
+  const [showEmbedding, setShowEmbedding] = useState(false)
+  const [embProvider, setEmbProvider] = useState('local_hashing')
+  const [embBaseUrl, setEmbBaseUrl] = useState('')
+  const [embModel, setEmbModel] = useState('')
+  const [embApiKey, setEmbApiKey] = useState('')
+  const [embDimensions, setEmbDimensions] = useState('0')
 
   useEffect(() => {
     if (!appSettings) return
-    setPrivacyLocalFirst(appSettings.privacy_local_first ?? true)
     setBackupReminderEnabled(appSettings.backup_reminder_enabled ?? true)
     setAutoWeeklyReport(appSettings.auto_weekly_report ?? false)
     setAutoBackupEnabled(appSettings.auto_backup_enabled ?? false)
     setBackupDir(appSettings.backup_dir ?? '')
+    setLlmBaseUrl(appSettings.llm.base_url ?? '')
+    setLlmModel(appSettings.llm.model ?? '')
+    setLlmApiKey('')
+    setLlmTemperature(String(appSettings.llm.temperature ?? 0.2))
+    setLlmMaxTokens(String(appSettings.llm.max_output_tokens ?? 1200))
+    setLlmTimeout(String(appSettings.llm.timeout_seconds ?? 60))
+    setEmbProvider(appSettings.embedding.provider ?? 'local_hashing')
+    setEmbBaseUrl(appSettings.embedding.base_url ?? '')
+    setEmbModel(appSettings.embedding.provider === 'local_hashing' ? '' : appSettings.embedding.model ?? '')
+    setEmbApiKey('')
+    setEmbDimensions(String(appSettings.embedding.dimensions ?? 0))
   }, [appSettings])
 
-  function saveRuleDrafts() {
-    const nextProjectRules = projectRuleDrafts
-      .map((rule) => ({ project: rule.project.trim(), keywords: cleanKeywordList(rule.keywords) }))
-      .filter((rule) => rule.project)
-    onSaveRules(nextProjectRules)
+  function buildLLMPayload(clearApiKey = false): Partial<LLMSettings> {
+    return {
+      provider: 'openai_compatible',
+      base_url: llmBaseUrl.trim(),
+      model: llmModel.trim(),
+      api_key: llmApiKey.trim(),
+      temperature: clampNumber(llmTemperature, 0, 2, 0.2),
+      max_output_tokens: Math.round(clampNumber(llmMaxTokens, 100, 100000, 1200)),
+      timeout_seconds: Math.round(clampNumber(llmTimeout, 5, 600, 60)),
+      clear_api_key: clearApiKey,
+    }
+  }
+
+  function buildEmbeddingPayload(): Partial<EmbeddingSettings> {
+    if (embProvider === 'local_hashing') return { provider: 'local_hashing' }
+    return {
+      provider: 'openai_compatible',
+      base_url: embBaseUrl.trim(),
+      model: embModel.trim(),
+      api_key: embApiKey.trim(),
+      dimensions: Math.round(clampNumber(embDimensions, 0, 8192, 0)),
+      timeout_seconds: 60,
+    }
   }
 
   function savePreferences() {
     onSavePreferences({
       // 分析并发已从界面移除（属于进阶模式），但后端模型必填，这里回传当前值。
       analysis_concurrency: appSettings?.analysis_concurrency ?? 1,
-      privacy_local_first: privacyLocalFirst,
       backup_reminder_enabled: backupReminderEnabled,
       auto_weekly_report: autoWeeklyReport,
       auto_backup_enabled: autoBackupEnabled,
@@ -1877,6 +2162,152 @@ function SettingsView({
       </header>
       <div className="two-column">
         <Panel
+          title="AI 服务（LLM API）"
+          action={
+            <div className="panel-actions">
+              <button
+                className="secondary compact-button"
+                type="button"
+                disabled={testingAI !== null || savingAI !== null}
+                onClick={() => onTestAI('llm')}
+              >
+                {testingAI === 'llm' ? '测试中…' : '测试连接'}
+              </button>
+              <button
+                className="primary compact-button"
+                type="button"
+                disabled={savingAI !== null}
+                onClick={() => onSaveAI('llm', buildLLMPayload())}
+              >
+                {savingAI === 'llm' ? '保存中…' : '保存'}
+              </button>
+            </div>
+          }
+        >
+          <div className="settings-form">
+            <p className="muted">
+              任意 OpenAI 兼容接口（OpenAI / DeepSeek / 硅基流动 / Ollama 等）。当前用于「回顾 → 报告」的 AI
+              叙事总结；Key 只明文存在本地 SQLite，不会随应用上传。
+            </p>
+            <label>
+              <span>Base URL（如 https://api.deepseek.com/v1）</span>
+              <input value={llmBaseUrl} onChange={(event) => setLlmBaseUrl(event.target.value)} placeholder="https://api.example.com/v1" />
+            </label>
+            <label>
+              <span>模型名</span>
+              <input value={llmModel} onChange={(event) => setLlmModel(event.target.value)} placeholder="例如 deepseek-chat" />
+            </label>
+            <label>
+              <span>
+                API Key
+                {appSettings?.llm.api_key_configured && (
+                  <button
+                    className="linklike key-clear"
+                    type="button"
+                    onClick={() => onSaveAI('llm', buildLLMPayload(true))}
+                  >
+                    清除已存 Key
+                  </button>
+                )}
+              </span>
+              <input
+                type="password"
+                value={llmApiKey}
+                onChange={(event) => setLlmApiKey(event.target.value)}
+                placeholder={appSettings?.llm.api_key_configured ? '已配置 —— 留空保持不变' : '粘贴 API Key'}
+              />
+            </label>
+            <div className="field-row">
+              <label>
+                <span>temperature</span>
+                <input value={llmTemperature} onChange={(event) => setLlmTemperature(event.target.value)} inputMode="decimal" />
+              </label>
+              <label>
+                <span>最大输出 tokens</span>
+                <input value={llmMaxTokens} onChange={(event) => setLlmMaxTokens(event.target.value)} inputMode="numeric" />
+              </label>
+              <label>
+                <span>超时（秒）</span>
+                <input value={llmTimeout} onChange={(event) => setLlmTimeout(event.target.value)} inputMode="numeric" />
+              </label>
+            </div>
+            <div className="subhead-line">
+              <button className="linklike" type="button" onClick={() => setShowEmbedding((current) => !current)}>
+                {showEmbedding ? '收起 Embedding 设置' : 'Embedding 设置（进阶语义检索用，可选）'}
+              </button>
+            </div>
+            {showEmbedding && (
+              <>
+                <p className="muted">
+                  语义检索接口默认不挂载（需 AIMEM_ADVANCED=1）。默认的本地哈希向量完全离线、无需配置；仅当想用远程
+                  Embedding 模型时才需要填。
+                </p>
+                <label>
+                  <span>向量方案</span>
+                  <select value={embProvider} onChange={(event) => setEmbProvider(event.target.value)}>
+                    <option value="local_hashing">本地哈希（离线，无需配置）</option>
+                    <option value="openai_compatible">OpenAI 兼容 API</option>
+                  </select>
+                </label>
+                {embProvider === 'openai_compatible' && (
+                  <>
+                    <label>
+                      <span>Base URL</span>
+                      <input value={embBaseUrl} onChange={(event) => setEmbBaseUrl(event.target.value)} placeholder="https://api.example.com/v1" />
+                    </label>
+                    <label>
+                      <span>模型名</span>
+                      <input value={embModel} onChange={(event) => setEmbModel(event.target.value)} placeholder="例如 text-embedding-3-small" />
+                    </label>
+                    <label>
+                      <span>
+                        API Key
+                        {appSettings?.embedding.api_key_configured && (
+                          <button
+                            className="linklike key-clear"
+                            type="button"
+                            onClick={() => onSaveAI('embedding', { ...buildEmbeddingPayload(), clear_api_key: true })}
+                          >
+                            清除已存 Key
+                          </button>
+                        )}
+                      </span>
+                      <input
+                        type="password"
+                        value={embApiKey}
+                        onChange={(event) => setEmbApiKey(event.target.value)}
+                        placeholder={appSettings?.embedding.api_key_configured ? '已配置 —— 留空保持不变' : '粘贴 API Key'}
+                      />
+                    </label>
+                    <label>
+                      <span>向量维度（0 = 用模型默认）</span>
+                      <input value={embDimensions} onChange={(event) => setEmbDimensions(event.target.value)} inputMode="numeric" />
+                    </label>
+                  </>
+                )}
+                <div className="panel-actions">
+                  <button
+                    className="secondary compact-button"
+                    type="button"
+                    disabled={testingAI !== null || savingAI !== null}
+                    onClick={() => onTestAI('embedding')}
+                  >
+                    {testingAI === 'embedding' ? '测试中…' : '测试连接'}
+                  </button>
+                  <button
+                    className="primary compact-button"
+                    type="button"
+                    disabled={savingAI !== null}
+                    onClick={() => onSaveAI('embedding', buildEmbeddingPayload())}
+                  >
+                    {savingAI === 'embedding' ? '保存中…' : '保存 Embedding'}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </Panel>
+        <Panel
           title="应用偏好"
           action={
             <button className="primary compact-button" type="button" disabled={savingPreferences} onClick={savePreferences}>
@@ -1886,10 +2317,6 @@ function SettingsView({
         >
           <div className="settings-form">
             <div className="toggle-list">
-              <label>
-                <input type="checkbox" checked={privacyLocalFirst} onChange={(event) => setPrivacyLocalFirst(event.target.checked)} />
-                <span>隐私本地优先</span>
-              </label>
               <label>
                 <input type="checkbox" checked={backupReminderEnabled} onChange={(event) => setBackupReminderEnabled(event.target.checked)} />
                 <span>显示备份提醒</span>
@@ -1966,130 +2393,60 @@ function SettingsView({
             <EmptyState title="还没有扫描结果" body="点击扫描会检查标题、摘要和标签中的旧编码乱码。" />
           )}
         </Panel>
+      </div>
+      {!showDebug ? (
+        <section className="debug-collapsed">
+          <div>
+            <strong>调试信息</strong>
+            <span>
+              最近导入、分析和错误日志
+              {debugSnapshot && debugSnapshot.errors.length > 0 ? `，有 ${debugSnapshot.errors.length} 条最近错误` : ''}
+            </span>
+          </div>
+          <button className="secondary compact-button" type="button" onClick={() => setShowDebug(true)}>
+            展开
+          </button>
+        </section>
+      ) : (
         <Panel
-          title="项目归档规则"
+          title="调试信息"
           action={
             <div className="panel-actions">
-              <button className="secondary compact-button" type="button" onClick={() => onApplyRules(overwriteProject)} disabled={applyingRules}>
-                {applyingRules ? '应用中...' : '应用到已有对话'}
+              <button className="secondary compact-button" type="button" onClick={onRefreshDebug}>
+                刷新
               </button>
-              <button className="primary compact-button" type="button" onClick={saveRuleDrafts} disabled={savingRules}>
-                {savingRules ? '保存中...' : '保存规则'}
+              <button className="secondary compact-button" type="button" onClick={() => copyDebugSnapshot(debugSnapshot)}>
+                复制
+              </button>
+              <button className="secondary compact-button" type="button" onClick={() => setShowDebug(false)}>
+                收起
               </button>
             </div>
           }
         >
-          <div className="rule-toolbar">
-            <label>
-              <input type="checkbox" checked={overwriteProject} onChange={(event) => setOverwriteProject(event.target.checked)} />
-              <span>覆盖已有项目</span>
-            </label>
-          </div>
-          {ruleApplyResult ? (
-            <div className="settings-readout">
-              <span>扫描：{ruleApplyResult.scanned_conversations}</span>
-              <span>更新会话：{ruleApplyResult.updated_conversations}</span>
-              <span>项目更新：{ruleApplyResult.updated_projects}</span>
-            </div>
-          ) : null}
-          <div className="rules-grid">
-            <section className="rule-editor">
-              <header>
-                <strong>项目规则</strong>
-                <button
-                  className="secondary compact-button"
-                  type="button"
-                  onClick={() => setProjectRuleDrafts((current) => [...current, { project: '', keywords: [] }])}
-                >
-                  新增
-                </button>
-              </header>
-              {projectRuleDrafts.length ? (
-                projectRuleDrafts.map((rule, index) => (
-                  <article key={`project-rule-${index}`}>
-                    <input
-                      value={rule.project}
-                      onChange={(event) =>
-                        setProjectRuleDrafts((current) =>
-                          current.map((item, itemIndex) => (itemIndex === index ? { ...item, project: event.target.value } : item)),
-                        )
-                      }
-                      placeholder="项目名"
-                    />
-                    <textarea
-                      value={keywordsToText(rule.keywords)}
-                      onChange={(event) =>
-                        setProjectRuleDrafts((current) =>
-                          current.map((item, itemIndex) => (itemIndex === index ? { ...item, keywords: textToKeywords(event.target.value) } : item)),
-                        )
-                      }
-                      placeholder="关键词，用逗号或换行分隔"
-                    />
-                    <button
-                      className="secondary compact-button"
-                      type="button"
-                      onClick={() => setProjectRuleDrafts((current) => current.filter((_item, itemIndex) => itemIndex !== index))}
-                    >
-                      删除
-                    </button>
-                  </article>
-                ))
+          {debugSnapshot ? (
+            <>
+              <div className="settings-readout">
+                <span>生成时间：{formatDate(debugSnapshot.generated_at)}</span>
+                <span>数据库：{debugSnapshot.database_path}</span>
+                <span>最近错误：{debugSnapshot.errors.length}</span>
+              </div>
+              {debugSnapshot.errors.length ? (
+                <DebugLogList title="最近错误" entries={debugSnapshot.errors} />
               ) : (
-                <p className="muted">还没有项目规则。新增后，新导入和批量应用都会按关键词归档项目。</p>
+                <p className="muted">最近没有导入或分析失败记录。</p>
               )}
-            </section>
-          </div>
+              <div className="three-column debug-columns">
+                <DebugLogList title="导入日志" entries={debugSnapshot.import_tasks} />
+                <DebugLogList title="分析日志" entries={debugSnapshot.analysis_jobs} />
+                <DebugLogList title="LLM 调用" entries={debugSnapshot.llm_calls} />
+              </div>
+            </>
+          ) : (
+            <EmptyState title="调试信息未加载" body="点击刷新后会读取最近导入、分析和错误日志。" />
+          )}
         </Panel>
-      </div>
-      <Panel
-        title="调试信息"
-        action={
-          <div className="panel-actions">
-            {showDebug && (
-              <>
-                <button className="secondary compact-button" type="button" onClick={onRefreshDebug}>
-                  刷新
-                </button>
-                <button className="secondary compact-button" type="button" onClick={() => copyDebugSnapshot(debugSnapshot)}>
-                  复制
-                </button>
-              </>
-            )}
-            <button className="secondary compact-button" type="button" onClick={() => setShowDebug((current) => !current)}>
-              {showDebug ? '收起' : '展开'}
-            </button>
-          </div>
-        }
-      >
-        {!showDebug ? (
-          <p className="muted">
-            最近导入 / 分析 / 错误日志，排查问题时再展开即可。
-            {debugSnapshot && debugSnapshot.errors.length > 0 && (
-              <em className="ext-offline">（有 {debugSnapshot.errors.length} 条最近错误）</em>
-            )}
-          </p>
-        ) : debugSnapshot ? (
-          <>
-            <div className="settings-readout">
-              <span>生成时间：{formatDate(debugSnapshot.generated_at)}</span>
-              <span>数据库：{debugSnapshot.database_path}</span>
-              <span>最近错误：{debugSnapshot.errors.length}</span>
-            </div>
-            {debugSnapshot.errors.length ? (
-              <DebugLogList title="最近错误" entries={debugSnapshot.errors} />
-            ) : (
-              <p className="muted">最近没有导入或分析失败记录。</p>
-            )}
-            <div className="three-column debug-columns">
-              <DebugLogList title="导入日志" entries={debugSnapshot.import_tasks} />
-              <DebugLogList title="分析日志" entries={debugSnapshot.analysis_jobs} />
-              <DebugLogList title="LLM 调用" entries={debugSnapshot.llm_calls} />
-            </div>
-          </>
-        ) : (
-          <EmptyState title="调试信息未加载" body="点击刷新后会读取最近导入、分析和错误日志。" />
-        )}
-      </Panel>
+      )}
     </section>
   )
 }
@@ -2278,17 +2635,7 @@ function ImportView({
   onExportBackup: () => void
   onRestore: (file: File) => void
 }) {
-  const recentTasks = (extensionStatus?.requests ?? []).slice(0, 3)
   const recentAutoImports = (downloadWatch?.recent ?? []).filter((item) => item.status !== 'baseline').slice(0, 3)
-  // 逾期提醒:超过 14 天没同步,或从未同步但库里已有该来源的数据。
-  const STALE_DAYS = 14
-  const staleSources = ['chatgpt', 'claude', 'deepseek', 'gemini']
-    .map((kind) => ({ kind, sync: syncStatus.find((status) => status.kind === kind) }))
-    .filter(({ sync }) => {
-      if (!sync) return false
-      if (sync.last_sync_at) return (sync.days_since_sync ?? 0) >= STALE_DAYS
-      return sync.conversation_count > 0
-    })
   return (
     <section className="page-grid">
       <header className="page-header">
@@ -2298,70 +2645,38 @@ function ImportView({
         </div>
       </header>
 
-      <Panel
-        title="一键导入（推荐）"
-        action={
+      <section className="panel quick-import-panel">
+        <div className="quick-import-bar">
+          <div className="panel-actions">
+            <button className="primary compact-button" type="button" disabled={requestingSync !== null} onClick={() => onRequestSync('chatgpt', 'https://chatgpt.com/')}>
+              {requestingSync === 'chatgpt' ? '登记中…' : '导入 ChatGPT'}
+            </button>
+            <button className="primary compact-button" type="button" disabled={requestingSync !== null} onClick={() => onRequestSync('claude', 'https://claude.ai/settings/data-privacy-controls')}>
+              {requestingSync === 'claude' ? '登记中…' : '导入 Claude'}
+            </button>
+            <button className="primary compact-button" type="button" disabled={requestingSync !== null} onClick={() => onRequestSync('deepseek', 'https://chat.deepseek.com/')}>
+              {requestingSync === 'deepseek' ? '登记中…' : '导入 DeepSeek'}
+            </button>
+            <button className="primary compact-button" type="button" disabled={requestingSync !== null} onClick={() => onRequestSync('gemini', 'https://takeout.google.com/settings/takeout')}>
+              {requestingSync === 'gemini' ? '登记中…' : '导入 Gemini'}
+            </button>
+          </div>
           <span
             className={`ext-badge ${extensionStatus?.online ? 'on' : 'off'}`}
             title={extensionStatus?.last_seen_at ? `最近心跳：${formatDate(extensionStatus.last_seen_at)}` : '扩展从未连接过'}
           >
             {extensionStatus?.online ? '● 扩展已连接' : '○ 扩展未连接'}
           </span>
-        }
-      >
-        {staleSources.length > 0 && (
-          <div className="stale-banner">
-            ⏰{' '}
-            {staleSources
-              .map(({ kind, sync }) =>
-                sync?.last_sync_at ? `${sourceName(kind)} 已 ${sync.days_since_sync} 天未同步` : `${sourceName(kind)} 从未同步`,
-              )
-              .join('、')}
-            —— 点下方按钮一键导入
-          </div>
-        )}
-        <p className="muted">
-          点平台按钮，扩展会自动去对应平台取回数据（走官方导出流），下载完成后自动入库。ChatGPT / Claude 需点一次平台邮件里的下载链接，DeepSeek 全自动。
-        </p>
-        <div className="panel-actions">
-          <button className="primary compact-button" type="button" disabled={requestingSync !== null} onClick={() => onRequestSync('chatgpt', 'https://chatgpt.com/')}>
-            {requestingSync === 'chatgpt' ? '登记中…' : '导入 ChatGPT'}
-          </button>
-          <button className="primary compact-button" type="button" disabled={requestingSync !== null} onClick={() => onRequestSync('claude', 'https://claude.ai/settings/data-privacy-controls')}>
-            {requestingSync === 'claude' ? '登记中…' : '导入 Claude'}
-          </button>
-          <button className="primary compact-button" type="button" disabled={requestingSync !== null} onClick={() => onRequestSync('deepseek', 'https://chat.deepseek.com/')}>
-            {requestingSync === 'deepseek' ? '登记中…' : '导入 DeepSeek'}
-          </button>
-          <button className="primary compact-button" type="button" disabled={requestingSync !== null} onClick={() => onRequestSync('gemini', 'https://takeout.google.com/settings/takeout')}>
-            {requestingSync === 'gemini' ? '登记中…' : '导入 Gemini'}
-          </button>
         </div>
         {!extensionStatus?.online && (
-          <p className="muted">
+          <p className="muted quick-import-help">
             还没装扩展？
             <button className="linklike" type="button" onClick={onOpenInstallGuide}>
               打开安装引导（约 1 分钟，免配对）
             </button>
           </p>
         )}
-        {recentTasks.length > 0 && (
-          <div className="watch-list">
-            {recentTasks.map((item) => (
-              <div className="watch-row" key={item.id}>
-                <span className={`status-pill watch-${item.status === 'done' ? 'imported' : item.status === 'failed' ? 'failed' : 'pending'}`}>
-                  {extensionRequestStatusName(item.status)}
-                </span>
-                <strong>{sourceName(item.platform)}</strong>
-                <small>
-                  {item.error_message ? item.error_message.slice(0, 48) : ''}
-                  {item.updated_at ? ` · ${formatDate(item.updated_at)}` : ''}
-                </small>
-              </div>
-            ))}
-          </div>
-        )}
-      </Panel>
+      </section>
 
       <Panel title="手动导入">
         <div className="import-grid">
@@ -2992,27 +3307,46 @@ function highlight(text: string, query: string) {
   return pieces
 }
 
+function clampNumber(value: string, min: number, max: number, fallback: number) {
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed)) return fallback
+  return Math.min(max, Math.max(min, parsed))
+}
+
 function sortedUnique(values: string[]) {
   return Array.from(new Set(values.filter(Boolean))).sort((a, b) => a.localeCompare(b))
 }
 
-function splitMultivalue(value: string) {
-  return value
-    .split(/[\n,，、;；]/)
-    .map((item) => item.trim())
-    .filter(Boolean)
-}
-
-function cleanKeywordList(values: string[]) {
-  return sortedUnique(values.map((item) => item.trim()).filter(Boolean))
-}
-
-function textToKeywords(value: string) {
-  return cleanKeywordList(splitMultivalue(value))
-}
-
-function keywordsToText(values: string[]) {
-  return values.join('，')
+function workspaceGroupsFromItems(items: ConversationListItem[]) {
+  const groups = new Map<string, ConversationProjectGroup>()
+  for (const item of items) {
+    const workspacePath = (item.workspace_path ?? '').trim().replace(/[\\/]+$/, '')
+    const pathParts = workspacePath.split(/[\\/]+/).filter(Boolean)
+    const project = workspacePath
+      ? pathParts.length === 1 && /^[A-Za-z]:$/.test(pathParts[0]) ? '' : pathParts.at(-1) ?? ''
+      : item.project
+    const key = workspacePath
+      ? `workspace:${workspacePath.toLocaleLowerCase()}`
+      : `project:${project.toLocaleLowerCase() || '__unassigned__'}`
+    const existing = groups.get(key)
+    const activityAt = item.updated_at ?? item.created_at ?? item.imported_at ?? null
+    if (existing) {
+      existing.conversation_count += 1
+      if (activityAt && (!existing.last_updated_at || activityAt > existing.last_updated_at)) {
+        existing.last_updated_at = activityAt
+      }
+    } else {
+      groups.set(key, {
+        project,
+        workspace_path: workspacePath || undefined,
+        conversation_count: 1,
+        last_updated_at: activityAt,
+      })
+    }
+  }
+  return [...groups.values()].sort((left, right) =>
+    (right.last_updated_at ?? '').localeCompare(left.last_updated_at ?? ''),
+  )
 }
 
 function formatSyncAge(sync?: SourceSyncStatus) {
@@ -3022,21 +3356,6 @@ function formatSyncAge(sync?: SourceSyncStatus) {
   if (days === 0) return '今天已同步'
   if (days === 1) return '昨天同步'
   return `上次同步 ${days} 天前`
-}
-
-function extensionRequestStatusName(status: string) {
-  switch (status) {
-    case 'pending':
-      return '等待扩展执行'
-    case 'running':
-      return '正在自动取数'
-    case 'done':
-      return '已触发，等下载入库'
-    case 'failed':
-      return '失败'
-    default:
-      return status
-  }
 }
 
 function watchStatusName(status: string) {
@@ -3134,7 +3453,3 @@ function formatDate(value?: string | null) {
 }
 
 export default App
-
-
-
-

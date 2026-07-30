@@ -37,6 +37,7 @@ from app.db.repository import (
     set_extension_token,
     touch_extension_last_seen,
     update_extension_sync_request,
+    conversation_project_groups,
     count_conversations,
     dashboard_summary,
     debug_snapshot,
@@ -111,6 +112,7 @@ from app.models.schemas import (
     ConversationAnalysisUpdateRequest,
     ConversationListItem,
     ConversationPage,
+    ConversationProjectGroup,
     ConversationUpdateRequest,
     DashboardResponse,
     DeleteConversationsRequest,
@@ -669,6 +671,8 @@ def conversations_page(
     platform: str | None = Query(default=None),
     tag: str | None = Query(default=None),
     project: str | None = Query(default=None),
+    unassigned_project: bool = Query(default=False),
+    workspace_path: str | None = Query(default=None),
     analysis_status: str | None = Query(default=None),
     start_date: str | None = Query(default=None),
     end_date: str | None = Query(default=None),
@@ -685,6 +689,22 @@ def conversations_page(
             platform=platform,
             tag=tag,
             project=project,
+            project_missing=unassigned_project,
+            workspace_path=workspace_path,
+            analysis_status=analysis_status,
+            start_date=start_date,
+            end_date=end_date,
+            query=q,
+            starred=starred or None,
+        )
+        project_groups = conversation_project_groups(
+            connection,
+            source_kind=source,
+            platform=platform,
+            tag=tag,
+            project=project,
+            project_missing=unassigned_project,
+            workspace_path=workspace_path,
             analysis_status=analysis_status,
             start_date=start_date,
             end_date=end_date,
@@ -697,6 +717,8 @@ def conversations_page(
             platform=platform,
             tag=tag,
             project=project,
+            project_missing=unassigned_project,
+            workspace_path=workspace_path,
             analysis_status=analysis_status,
             start_date=start_date,
             end_date=end_date,
@@ -707,7 +729,14 @@ def conversations_page(
             offset=offset,
         )
     items = [_conversation_list_item(row) for row in rows]
-    return ConversationPage(items=items, total=total, limit=limit, offset=offset, has_more=offset + len(items) < total)
+    return ConversationPage(
+        items=items,
+        project_groups=[ConversationProjectGroup(**row) for row in project_groups],
+        total=total,
+        limit=limit,
+        offset=offset,
+        has_more=offset + len(items) < total,
+    )
 
 
 @router.get("/dashboard", response_model=DashboardResponse)
@@ -1261,20 +1290,31 @@ def read_llm_settings() -> LLMSettings:
 
 @router.put("/settings/llm", response_model=LLMSettings)
 def write_llm_settings(payload: LLMSettings) -> LLMSettings:
+    data = payload.model_dump(exclude_none=True)
+    clear_api_key = bool(data.pop("clear_api_key", False))
     with transaction() as connection:
-        value = save_llm_settings(connection, value=payload.model_dump(exclude_none=True))
+        value = save_llm_settings(connection, value=data, clear_api_key=clear_api_key)
     return LLMSettings(**value)
 
 
 @router.post("/settings/llm/validate", response_model=ConfigValidationResponse)
-def validate_llm_settings() -> ConfigValidationResponse:
+def validate_llm_settings(live: bool = Query(default=False)) -> ConfigValidationResponse:
+    """live=false 只查字段完整;live=true 真发一次最小请求验证 base_url/key/model 可用。"""
     with get_connection() as connection:
         value = get_llm_settings_private(connection)
-    provider = build_llm_provider(value)
     try:
+        provider = build_llm_provider(value)
         provider.validate_config()
     except LLMProviderError as exc:
-        return ConfigValidationResponse(ok=False, provider=provider.name, model=provider.model, message=str(exc))
+        return ConfigValidationResponse(ok=False, provider=str(value.get("provider") or ""), model=str(value.get("model") or ""), message=str(exc))
+    if live:
+        try:
+            result = provider.generate_json('这是连接测试。只返回 JSON:{"ok": true}')
+            if not isinstance(result.output, dict):
+                raise LLMProviderError("响应不是 JSON 对象")
+        except LLMProviderError as exc:
+            return ConfigValidationResponse(ok=False, provider=provider.name, model=provider.model, message=f"连接测试失败:{exc}")
+        return ConfigValidationResponse(ok=True, provider=provider.name, model=provider.model, message="连接测试成功,模型可用")
     return ConfigValidationResponse(ok=True, provider=provider.name, model=provider.model, message="LLM config is complete")
 
 
@@ -1287,20 +1327,30 @@ def read_embedding_settings() -> EmbeddingSettings:
 
 @router.put("/settings/embedding", response_model=EmbeddingSettings)
 def write_embedding_settings(payload: EmbeddingSettings) -> EmbeddingSettings:
+    data = payload.model_dump(exclude_none=True)
+    clear_api_key = bool(data.pop("clear_api_key", False))
     with transaction() as connection:
-        value = save_embedding_settings(connection, value=payload.model_dump(exclude_none=True))
+        value = save_embedding_settings(connection, value=data, clear_api_key=clear_api_key)
     return EmbeddingSettings(**value)
 
 
 @router.post("/settings/embedding/validate", response_model=ConfigValidationResponse)
-def validate_embedding_settings() -> ConfigValidationResponse:
+def validate_embedding_settings(live: bool = Query(default=False)) -> ConfigValidationResponse:
     with get_connection() as connection:
         value = get_embedding_settings_private(connection)
-    provider = build_embedding_provider(value)
     try:
+        provider = build_embedding_provider(value)
         provider.validate_config()
     except EmbeddingProviderError as exc:
-        return ConfigValidationResponse(ok=False, provider=provider.name, model=provider.model, message=str(exc))
+        return ConfigValidationResponse(ok=False, provider=str(value.get("provider") or ""), model=str(value.get("model") or ""), message=str(exc))
+    if live and value.get("provider") != "local_hashing":
+        try:
+            vector = provider.embed("连接测试 ping")
+            if not vector:
+                raise EmbeddingProviderError("返回了空向量")
+        except EmbeddingProviderError as exc:
+            return ConfigValidationResponse(ok=False, provider=provider.name, model=provider.model, message=f"连接测试失败:{exc}")
+        return ConfigValidationResponse(ok=True, provider=provider.name, model=provider.model, message="连接测试成功,向量维度 " + str(len(vector)))
     return ConfigValidationResponse(ok=True, provider=provider.name, model=provider.model, message="Embedding config is complete")
 
 
@@ -1359,7 +1409,6 @@ def read_app_settings() -> AppSettings:
         embedding_provider=embedding.provider,
         embedding_model=embedding.model,
         analysis_concurrency=preferences.analysis_concurrency,
-        privacy_local_first=preferences.privacy_local_first,
         backup_reminder_enabled=preferences.backup_reminder_enabled,
         auto_weekly_report=preferences.auto_weekly_report,
         auto_backup_enabled=preferences.auto_backup_enabled,
@@ -1703,6 +1752,8 @@ def _task_response(row) -> ImportTaskResponse:
 def _conversation_list_item(row) -> ConversationListItem:
     data = dict(row)
     data["tags"] = json.loads(data.pop("tags_json") or "[]")
+    metadata = json.loads(data.pop("metadata_json", "{}") or "{}")
+    data["workspace_path"] = str(metadata.get("cwd") or "").strip().rstrip("\\/")
     return ConversationListItem(**data)
 
 
