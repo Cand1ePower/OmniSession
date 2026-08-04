@@ -11,6 +11,15 @@ const net = require('node:net')
 const isDev = Boolean(process.env.VITE_DEV_SERVER_URL)
 let backendProcess = null
 
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+  process.exit(0)
+}
+
+if (process.platform === 'win32') {
+  app.setAppUserModelId('local.aimemory.desktop')
+}
+
 function portIsFree(port) {
   return new Promise((resolve) => {
     const server = net.createServer()
@@ -70,7 +79,7 @@ function backendPaths() {
 }
 
 async function startBackendIfNeeded() {
-  if (isDev) return process.env.VITE_API_BASE
+  if (isDev) return process.env.VITE_API_BASE || process.env.VITE_BACKEND_ORIGIN
 
   const port = await findPort(8077, 8177)
   const apiBase = `http://127.0.0.1:${port}/api`
@@ -129,12 +138,14 @@ function showStartupError(error) {
 }
 
 function createWindow(apiBase) {
+  const icon = isDev ? path.join(__dirname, 'public', 'favicon.svg') : path.join(__dirname, 'dist', 'favicon.svg')
   const window = new BrowserWindow({
     width: 1280,
     height: 820,
     minWidth: 980,
     minHeight: 640,
     show: false,
+    icon,
     backgroundColor: '#f7f8f5',
     webPreferences: {
       contextIsolation: true,

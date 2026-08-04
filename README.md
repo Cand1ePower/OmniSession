@@ -92,6 +92,14 @@ The desktop app expects the backend at `http://127.0.0.1:8000/api`. Override wit
 
 一键启动（自动选端口、起后端和前端）：`.\start-ai-memory.bat`。
 
+## Runtime safety and remote access
+
+`.\start-ai-memory.bat` is idempotent: repeated launches reuse the healthy backend and Vite server recorded in `.playwright-cli\active-instance.json` instead of creating another SQLite writer. The backend also holds an OS-level `data\conversations.sqlite3.instance.lock` for its lifetime, so a manually started duplicate exits with a clear error.
+
+If an older version has already left duplicate processes running, use `.\stop-ai-memory.bat` once, then start again. It stops only ALL-ai-in launcher process trees and never deletes the database.
+
+For direct Tailscale access, run `.\start-ai-memory.bat tailscale`; the frontend binds to `0.0.0.0` and the printed `Tailscale IP:port` is the address to open from another device.
+
 ## API
 
 主 API（默认可用）：

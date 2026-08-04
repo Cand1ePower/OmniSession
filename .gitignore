@@ -35,5 +35,13 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
+# Local-only test code
+**/tests/
+**/test/
+**/test_*.py
+**/*_test.py
+**/*.test.*
+**/*.spec.*
+
 # Local project state notes
 docs/PROJECT_STATE.local.md
