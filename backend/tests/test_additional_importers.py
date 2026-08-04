@@ -4,7 +4,47 @@ import json
 from pathlib import Path
 
 from app.importers.agent_logs import parse_agent_logs
+from app.importers.antigravity import parse_antigravity_sessions
 from app.importers.vendor_files import parse_vendor_export
+
+
+def test_parse_antigravity_workspace_chat_store(tmp_path: Path) -> None:
+    import sqlite3
+
+    workspace = tmp_path / "workspaceStorage" / "workspace-one"
+    workspace.mkdir(parents=True)
+    (workspace / "workspace.json").write_text(json.dumps({"folder": r"Y:\LLM\ALL-ai-in"}), encoding="utf-8")
+    connection = sqlite3.connect(workspace / "state.vscdb")
+    connection.execute("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB)")
+    connection.execute(
+        "INSERT INTO ItemTable(key, value) VALUES (?, ?)",
+        (
+            "chat.ChatSessionStore.session-one",
+            json.dumps(
+                {
+                    "id": "session-one",
+                    "title": "检查 Antigravity 导入",
+                    "createdAt": "2026-07-30T08:00:00Z",
+                    "messages": [
+                        {"id": "u1", "role": "user", "content": "读取本地会话"},
+                        {"id": "a1", "role": "assistant", "content": "已找到工作区"},
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+        ),
+    )
+    connection.commit()
+    connection.close()
+
+    result = parse_antigravity_sessions(tmp_path / "workspaceStorage")
+
+    assert len(result.conversations) == 1
+    conversation = result.conversations[0]
+    assert conversation.source_kind == "antigravity"
+    assert conversation.title == "检查 Antigravity 导入"
+    assert conversation.metadata["cwd"] == r"Y:\LLM\ALL-ai-in"
+    assert [message.content for message in conversation.messages] == ["读取本地会话", "已找到工作区"]
 
 
 def test_parse_gemini_json_export(tmp_path: Path) -> None:
@@ -399,6 +439,7 @@ def test_parse_claude_code_jsonl_session(tmp_path: Path) -> None:
 
     assert len(result.conversations) == 1
     assert result.conversations[0].source_conversation_id == "claude-1"
+    assert result.conversations[0].created_at == "2026-06-27T02:00:00Z"
     assert result.conversations[0].messages[0].content == "扫描 Claude Code"
 
 

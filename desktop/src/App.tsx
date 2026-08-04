@@ -424,6 +424,12 @@ const providers: Provider[] = [
 
 const conversationPageSize = 80
 const messagePageSize = 50
+const localAgentPlatforms = ['Codex', 'Claude Code', 'Antigravity'] as const
+const projectGroupingStorageKey = 'omnisession.conversation.project-grouping'
+
+function isLocalAgentPlatform(platform: string) {
+  return localAgentPlatforms.includes(platform as (typeof localAgentPlatforms)[number])
+}
 
 function App() {
   const [view, setView] = useState<ViewMode>('search')
@@ -453,7 +459,23 @@ function App() {
   const [detail, setDetail] = useState<ConversationDetail | null>(null)
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [platformFilter, setPlatformFilter] = useState('')
+  const [reviewPlatformFilter, setReviewPlatformFilter] = useState('')
   const [projectFilter, setProjectFilter] = useState('')
+  const [projectGroupingByPlatform, setProjectGroupingByPlatform] = useState<Record<string, boolean>>(() => {
+    try {
+      const stored = window.localStorage.getItem(projectGroupingStorageKey)
+      if (!stored) return {}
+      const parsed = JSON.parse(stored) as unknown
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+      return Object.fromEntries(
+        Object.entries(parsed).filter(
+          ([platform, value]) => isLocalAgentPlatform(platform) && typeof value === 'boolean',
+        ),
+      )
+    } catch {
+      return {}
+    }
+  })
   const [query, setQuery] = useState('')
   const [starredOnly, setStarredOnly] = useState(false)
   const [enhancedQuery, setEnhancedQuery] = useState('')
@@ -475,12 +497,20 @@ function App() {
   const [loadingMoreConversations, setLoadingMoreConversations] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [knownPlatformNames, setKnownPlatformNames] = useState<string[]>([])
 
   const platformNames = useMemo(
-    () => sortedUnique([...(dashboard?.platforms.map((item) => item.platform) ?? []), ...conversations.map((item) => item.platform)]),
-    [dashboard, conversations],
+    () => sortedUnique([
+      ...knownPlatformNames,
+      ...(dashboard?.platforms.map((item) => item.platform) ?? []),
+      ...conversations.map((item) => item.platform),
+    ]),
+    [dashboard, conversations, knownPlatformNames],
   )
   const trend = dashboard ? dashboard[`trend_${trendMode}`] : []
+  const groupByProject = isLocalAgentPlatform(platformFilter)
+    ? projectGroupingByPlatform[platformFilter] ?? true
+    : false
 
   function showNotice(message: string) {
     setNotice(message)
@@ -520,17 +550,19 @@ function App() {
     }
   }
 
-  async function loadDashboard() {
-    const response = await fetch(`${API_BASE}/dashboard`)
+  async function loadDashboard(platform = reviewPlatformFilter) {
+    const params = platform ? `?platform=${encodeURIComponent(platform)}` : ''
+    const response = await fetch(`${API_BASE}/dashboard${params}`)
     if (!response.ok) throw new Error(`Dashboard 请求失败：${response.status}`)
-    setDashboard((await response.json()) as DashboardResponse)
+    const data = (await response.json()) as DashboardResponse
+    setKnownPlatformNames((current) => sortedUnique([...current, ...data.platforms.map((item) => item.platform)]))
+    setDashboard(data)
   }
 
   async function loadConversations(options: { append?: boolean } = {}) {
     const offset = options.append ? conversations.length : 0
-    const localAgentPlatform = ['Codex', 'Claude Code', 'Antigravity'].includes(platformFilter)
     const params = new URLSearchParams({
-      limit: String(localAgentPlatform ? 200 : conversationPageSize),
+      limit: String(conversationPageSize),
       offset: String(offset),
       sort,
     })
@@ -1038,9 +1070,27 @@ function App() {
     setView('conversations')
   }
 
+  function selectReviewPlatform(platform: string) {
+    setReviewPlatformFilter(platform)
+    void loadDashboard(platform).catch((cause) => setError(cause instanceof Error ? cause.message : '回顾概览请求失败'))
+  }
+
   function openProject(project: string) {
     setProjectFilter(project)
     setView('conversations')
+  }
+
+  function setGroupByProject(next: boolean) {
+    if (!isLocalAgentPlatform(platformFilter)) return
+    setProjectGroupingByPlatform((current) => ({ ...current, [platformFilter]: next }))
+    try {
+      const stored = window.localStorage.getItem(projectGroupingStorageKey)
+      const parsed = stored ? JSON.parse(stored) : {}
+      const preferences = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+      window.localStorage.setItem(projectGroupingStorageKey, JSON.stringify({ ...preferences, [platformFilter]: next }))
+    } catch {
+      // localStorage is optional. The current view still updates in memory.
+    }
   }
 
   const navItems: { key: ViewMode; label: string; icon: ReactNode }[] = [
@@ -1125,6 +1175,9 @@ function App() {
             trend={trend}
             trendMode={trendMode}
             onTrendMode={setTrendMode}
+            platformNames={platformNames}
+            platformFilter={reviewPlatformFilter}
+            onPlatformFilter={selectReviewPlatform}
             onPlatform={openPlatform}
             projects={projects}
             onProject={openProject}
@@ -1151,12 +1204,14 @@ function App() {
             platformFilter={platformFilter}
             projectFilter={projectFilter}
             starredOnly={starredOnly}
+            groupByProject={groupByProject}
             sort={sort}
             selectedId={selectedId}
             onQuery={setQuery}
             onPlatform={setPlatformFilter}
             onProject={setProjectFilter}
             onStarredOnly={setStarredOnly}
+            onGroupByProject={setGroupByProject}
             onSort={setSort}
             onSelect={setSelectedId}
             onToggleStar={(id, next) => void toggleStar(id, next)}
@@ -1254,6 +1309,9 @@ function ReviewView({
   trend,
   trendMode,
   onTrendMode,
+  platformNames,
+  platformFilter,
+  onPlatformFilter,
   onPlatform,
   projects,
   onProject,
@@ -1271,6 +1329,9 @@ function ReviewView({
   trend: TimeTrendPoint[]
   trendMode: '7d' | '30d' | '12m'
   onTrendMode: (mode: '7d' | '30d' | '12m') => void
+  platformNames: string[]
+  platformFilter: string
+  onPlatformFilter: (platform: string) => void
   onPlatform: (platform: string) => void
   projects: ProjectSummary[]
   onProject: (project: string) => void
@@ -1303,6 +1364,9 @@ function ReviewView({
             trend={trend}
             trendMode={trendMode}
             onTrendMode={onTrendMode}
+            platformNames={platformNames}
+            platformFilter={platformFilter}
+            onPlatformFilter={onPlatformFilter}
             onPlatform={onPlatform}
             projects={projects.slice(0, 6)}
             onProject={onProject}
@@ -1331,6 +1395,9 @@ function DashboardView({
   trend,
   trendMode,
   onTrendMode,
+  platformNames,
+  platformFilter,
+  onPlatformFilter,
   onPlatform,
   projects,
   onProject,
@@ -1339,6 +1406,9 @@ function DashboardView({
   trend: TimeTrendPoint[]
   trendMode: '7d' | '30d' | '12m'
   onTrendMode: (mode: '7d' | '30d' | '12m') => void
+  platformNames: string[]
+  platformFilter: string
+  onPlatformFilter: (platform: string) => void
   onPlatform: (platform: string) => void
   projects: ProjectSummary[]
   onProject: (project: string) => void
@@ -1359,10 +1429,18 @@ function DashboardView({
           <p className="eyebrow">数据看板</p>
           <h2>AI 使用情况总览</h2>
         </div>
-        <div className="date-summary">
-          <span>最早 {formatDate(dashboard.earliest_conversation_at)}</span>
-          <span>最近 {formatDate(dashboard.latest_conversation_at)}</span>
-          <span>导入 {formatDate(dashboard.latest_imported_at)}</span>
+        <div className="dashboard-header-actions">
+          <PlatformSelect
+            className="dashboard-platform-select"
+            value={platformFilter}
+            options={platformNames}
+            onChange={onPlatformFilter}
+          />
+          <div className="date-summary">
+            <span>最早 {formatDate(dashboard.earliest_conversation_at)}</span>
+            <span>最近 {formatDate(dashboard.latest_conversation_at)}</span>
+            <span>导入 {formatDate(dashboard.latest_imported_at)}</span>
+          </div>
         </div>
       </header>
 
@@ -1400,7 +1478,7 @@ function DashboardView({
                 <div className="platform-list">
                   {dashboard.platforms.map((item) => (
                     <button type="button" className="platform-row" key={item.platform} onClick={() => onPlatform(item.platform)}>
-                      <span>{item.platform}</span>
+                      <span className="platform-row-name"><PlatformIcon platform={item.platform} />{item.platform}</span>
                       <strong>{item.conversation_count}</strong>
                       <small>{item.message_count} 条消息，最近 {formatDate(item.last_used_at)}</small>
                     </button>
@@ -1505,6 +1583,106 @@ function trendAxisLabel(period: string, index: number, total: number, mode: '7d'
   return period.slice(5).replace('-', '/')
 }
 
+function PlatformIcon({ platform }: { platform: string }) {
+  const key = platformIconKey(platform)
+  const marks: Record<string, string> = {
+    all: '◎',
+    chatgpt: '✳',
+    claude: '✦',
+    'claude-code': '✦',
+    gemini: '✧',
+    deepseek: 'DS',
+    codex: '</>',
+    antigravity: 'A',
+  }
+  return <span className={`platform-icon platform-icon-${key}`}>{marks[key] ?? platform.slice(0, 1).toUpperCase()}</span>
+}
+
+function PlatformSelect({
+  value,
+  options,
+  onChange,
+  allLabel = '全部平台',
+  className = '',
+}: {
+  value: string
+  options: string[]
+  onChange: (value: string) => void
+  allLabel?: string
+  className?: string
+}) {
+  const [open, setOpen] = useState(false)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const selectedLabel = value || allLabel
+
+  useEffect(() => {
+    if (!open) return
+    function closeOnOutside(event: PointerEvent) {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false)
+    }
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('pointerdown', closeOnOutside)
+    document.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutside)
+      document.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [open])
+
+  function choose(nextValue: string) {
+    onChange(nextValue)
+    setOpen(false)
+  }
+
+  return (
+    <div className={`platform-select ${className}`.trim()} ref={rootRef}>
+      <button
+        className="platform-select-trigger"
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <span className="platform-select-value"><PlatformIcon platform={value} /><span>{selectedLabel}</span></span>
+        <span className="platform-select-chevron" aria-hidden="true">⌄</span>
+      </button>
+      {open && (
+        <div className="platform-select-menu" role="listbox" aria-label={allLabel}>
+          <button
+            className={`platform-select-option ${!value ? 'selected' : ''}`}
+            type="button"
+            role="option"
+            aria-selected={!value}
+            onClick={() => choose('')}
+          >
+            <PlatformIcon platform="" />
+            <span>{allLabel}</span>
+          </button>
+          {options.map((platform) => (
+            <button
+              className={`platform-select-option ${value === platform ? 'selected' : ''}`}
+              type="button"
+              role="option"
+              aria-selected={value === platform}
+              key={platform}
+              onClick={() => choose(platform)}
+            >
+              <PlatformIcon platform={platform} />
+              <span>{platform}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function platformIconKey(platform: string) {
+  return platform.toLocaleLowerCase().replace(/[^a-z0-9]+/g, '-') || 'all'
+}
+
 function ConversationWorkspace({
   conversations,
   projectGroups,
@@ -1517,12 +1695,14 @@ function ConversationWorkspace({
   platformFilter,
   projectFilter,
   starredOnly,
+  groupByProject,
   sort,
   selectedId,
   onQuery,
   onPlatform,
   onProject,
   onStarredOnly,
+  onGroupByProject,
   onSort,
   onSelect,
   onToggleStar,
@@ -1539,12 +1719,14 @@ function ConversationWorkspace({
   platformFilter: string
   projectFilter: string
   starredOnly: boolean
+  groupByProject: boolean
   sort: string
   selectedId: number | null
   onQuery: (value: string) => void
   onPlatform: (value: string) => void
   onProject: (value: string) => void
   onStarredOnly: (value: boolean) => void
+  onGroupByProject: (value: boolean) => void
   onSort: (value: string) => void
   onSelect: (id: number) => void
   onToggleStar: (id: number, next: boolean) => void
@@ -1553,24 +1735,17 @@ function ConversationWorkspace({
   return (
     <section className="page-grid">
       <header className="page-header"><h2>对话库</h2></header>
-      <div className={`filters ${['Codex', 'Claude Code', 'Antigravity'].includes(platformFilter) ? 'local-agent-filters' : ''}`}>
+      <div className={`filters ${isLocalAgentPlatform(platformFilter) ? 'local-agent-filters' : ''}`}>
         <input value={query} onChange={(event) => onQuery(event.target.value)} placeholder="搜索标题、内容、标签、项目、摘要" />
-        <select
+        <PlatformSelect
           value={platformFilter}
-          onChange={(event) => {
-            const nextPlatform = event.target.value
+          options={platformNames}
+          onChange={(nextPlatform) => {
             onPlatform(nextPlatform)
-            if (['Codex', 'Claude Code', 'Antigravity'].includes(nextPlatform)) onProject('')
+            if (isLocalAgentPlatform(nextPlatform)) onProject('')
           }}
-        >
-          <option value="">全部平台</option>
-          {platformNames.map((platform) => (
-            <option key={platform} value={platform}>
-              {platform}
-            </option>
-          ))}
-        </select>
-        {!['Codex', 'Claude Code', 'Antigravity'].includes(platformFilter) && (
+        />
+        {!isLocalAgentPlatform(platformFilter) && (
           <select value={projectFilter} onChange={(event) => onProject(event.target.value)}>
             <option value="">全部项目</option>
             {projects.map((project) => (
@@ -1587,14 +1762,6 @@ function ConversationWorkspace({
           <option value="message_desc">消息数多到少</option>
           <option value="message_asc">消息数少到多</option>
         </select>
-        <button
-          className={`star-filter ${starredOnly ? 'on' : ''}`}
-          type="button"
-          onClick={() => onStarredOnly(!starredOnly)}
-          title="只显示收藏的对话"
-        >
-          {starredOnly ? '★ 仅收藏' : '☆ 仅收藏'}
-        </button>
       </div>
       <ConversationList
         conversations={conversations}
@@ -1604,11 +1771,14 @@ function ConversationWorkspace({
         loadingMore={loadingMore}
         query={query}
         platformFilter={platformFilter}
+        groupByProject={groupByProject}
         starredOnly={starredOnly}
+        onStarredOnly={onStarredOnly}
         sort={sort}
         selectedId={selectedId}
         onSelect={onSelect}
         onToggleStar={onToggleStar}
+        onGroupByProject={onGroupByProject}
         onLoadMore={onLoadMore}
       />
     </section>
@@ -1623,11 +1793,14 @@ function ConversationList({
   loadingMore,
   query,
   platformFilter,
+  groupByProject,
   starredOnly,
+  onStarredOnly,
   sort,
   selectedId,
   onSelect,
   onToggleStar,
+  onGroupByProject,
   onLoadMore,
 }: {
   conversations: ConversationListItem[]
@@ -1637,17 +1810,20 @@ function ConversationList({
   loadingMore: boolean
   query: string
   platformFilter: string
+  groupByProject: boolean
   starredOnly: boolean
+  onStarredOnly: (value: boolean) => void
   sort: string
   selectedId: number | null
   onSelect: (id: number) => void
   onToggleStar: (id: number, next: boolean) => void
+  onGroupByProject: (value: boolean) => void
   onLoadMore: () => void
 }) {
   const listSentinelRef = useRef<HTMLDivElement | null>(null)
-  const groupLocalAgentSessions = ['Codex', 'Claude Code', 'Antigravity'].includes(platformFilter)
+  const groupLocalAgentSessions = isLocalAgentPlatform(platformFilter)
 
-  // 触底自动翻页:哨兵进入视口就取下一页(按钮保留作为兜底)。
+  // 触底自动翻页：哨兵进入视口就取下一页。
   useEffect(() => {
     const el = listSentinelRef.current
     if (!el || !hasMore || loadingMore) return
@@ -1659,10 +1835,10 @@ function ConversationList({
     )
     observer.observe(el)
     return () => observer.disconnect()
-  }, [hasMore, loadingMore, conversations.length])
+  }, [hasMore, loadingMore, conversations.length, onLoadMore])
 
   if (!conversations.length) return <EmptyState title="没有匹配对话" body="换一个关键词，或者清空平台、标签和项目筛选。" />
-  if (groupLocalAgentSessions) {
+  if (groupLocalAgentSessions && groupByProject) {
     const groupKey = [
       platformFilter,
       starredOnly ? 'starred' : 'all',
@@ -1674,7 +1850,10 @@ function ConversationList({
       <AgentProjectCollections
         key={groupKey}
         groups={projectGroups}
+        loadedCount={conversations.length}
         total={total}
+        hasMore={hasMore}
+        loadingMore={loadingMore}
         query={query}
         platformFilter={platformFilter}
         starredOnly={starredOnly}
@@ -1682,18 +1861,22 @@ function ConversationList({
         selectedId={selectedId}
         onSelect={onSelect}
         onToggleStar={onToggleStar}
+        onStarredOnly={onStarredOnly}
+        groupByProject={groupByProject}
+        onGroupByProject={onGroupByProject}
+        loadMoreRef={listSentinelRef}
       />
     )
   }
   return (
     <>
       <div className="list-toolbar">
-        <span>已加载 {conversations.length} / {total} 场；触底自动加载，每次 {conversationPageSize} 场。</span>
-        {hasMore && (
-          <button className="secondary compact-button" type="button" disabled={loadingMore} onClick={onLoadMore}>
-            {loadingMore ? '加载中' : '继续加载'}
-          </button>
-        )}
+        <span className="list-toolbar-spacer" aria-hidden="true" />
+        <div className="list-toolbar-actions">
+          <span className="conversation-count">{conversations.length}/{total}</span>
+          {groupLocalAgentSessions && <ProjectViewToggle enabled={groupByProject} onChange={onGroupByProject} />}
+          <StarFilterIcon starredOnly={starredOnly} onChange={onStarredOnly} />
+        </div>
       </div>
       <div className="conversation-grid">
         {conversations.map((item) => (
@@ -1709,10 +1892,40 @@ function ConversationList({
       </div>
       {hasMore && (
         <div className="load-more-sentinel" ref={listSentinelRef}>
-          <span>{loadingMore ? '正在加载下一页…' : '继续下滑自动加载'}</span>
+          <span>{loadingMore ? '正在加载下一页…' : ''}</span>
         </div>
       )}
     </>
+  )
+}
+
+function StarFilterIcon({ starredOnly, onChange }: { starredOnly: boolean; onChange: (value: boolean) => void }) {
+  return (
+    <button
+      className={`star-filter star-filter-icon ${starredOnly ? 'on' : ''}`}
+      type="button"
+      aria-label="仅显示收藏的对话"
+      aria-pressed={starredOnly}
+      title="仅显示收藏"
+      onClick={() => onChange(!starredOnly)}
+    >
+      {starredOnly ? '★' : '☆'}
+    </button>
+  )
+}
+
+function ProjectViewToggle({ enabled, onChange }: { enabled: boolean; onChange: (next: boolean) => void }) {
+  return (
+    <button
+      className={`project-view-toggle ${enabled ? 'on' : ''}`}
+      type="button"
+      role="switch"
+      aria-checked={enabled}
+      title={enabled ? '关闭按项目归类，直接查看对话' : '开启按项目归类'}
+      onClick={() => onChange(!enabled)}
+    >
+      按项目
+    </button>
   )
 }
 
@@ -1725,7 +1938,10 @@ type AgentProjectPageState = {
 
 function AgentProjectCollections({
   groups,
+  loadedCount,
   total,
+  hasMore,
+  loadingMore,
   query,
   platformFilter,
   starredOnly,
@@ -1733,9 +1949,16 @@ function AgentProjectCollections({
   selectedId,
   onSelect,
   onToggleStar,
+  onStarredOnly,
+  groupByProject,
+  onGroupByProject,
+  loadMoreRef,
 }: {
   groups: ConversationProjectGroup[]
+  loadedCount: number
   total: number
+  hasMore: boolean
+  loadingMore: boolean
   query: string
   platformFilter: string
   starredOnly: boolean
@@ -1743,9 +1966,36 @@ function AgentProjectCollections({
   selectedId: number | null
   onSelect: (id: number) => void
   onToggleStar: (id: number, next: boolean) => void
+  onStarredOnly: (value: boolean) => void
+  groupByProject: boolean
+  onGroupByProject: (value: boolean) => void
+  loadMoreRef: React.RefObject<HTMLDivElement | null>
 }) {
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(new Set())
   const [projectPages, setProjectPages] = useState<Record<string, AgentProjectPageState>>({})
+  const projectLoadMoreRefs = useRef<Record<string, HTMLDivElement | null>>({})
+  const loadProjectRef = useRef<((group: ConversationProjectGroup, append?: boolean) => Promise<void>) | null>(null)
+
+  useEffect(() => {
+    const observers: IntersectionObserver[] = []
+    groups.forEach((group) => {
+      const projectKey = group.workspace_path
+        ? `workspace:${group.workspace_path.toLocaleLowerCase()}`
+        : `project:${group.project.toLocaleLowerCase() || '__unassigned__'}`
+      const page = projectPages[projectKey]
+      const el = projectLoadMoreRefs.current[projectKey]
+      if (!el || !page?.hasMore || page.loading) return
+      const observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) void loadProjectRef.current?.(group, true)
+        },
+        { rootMargin: '180px' },
+      )
+      observer.observe(el)
+      observers.push(observer)
+    })
+    return () => observers.forEach((observer) => observer.disconnect())
+  }, [groups, projectPages])
 
   async function loadProject(group: ConversationProjectGroup, append = false) {
     const projectKey = group.workspace_path
@@ -1800,6 +2050,8 @@ function AgentProjectCollections({
     }
   }
 
+  loadProjectRef.current = loadProject
+
   function toggleProject(group: ConversationProjectGroup) {
     const projectKey = group.workspace_path
       ? `workspace:${group.workspace_path.toLocaleLowerCase()}`
@@ -1829,7 +2081,12 @@ function AgentProjectCollections({
   return (
     <>
       <div className="list-toolbar">
-        <span>共 {total} 场，按 {groups.length} 个项目收纳。项目默认折叠。</span>
+        <span className="list-toolbar-spacer" aria-hidden="true" />
+        <div className="list-toolbar-actions">
+          <span className="conversation-count">{loadedCount}/{total}</span>
+          <ProjectViewToggle enabled={groupByProject} onChange={onGroupByProject} />
+          <StarFilterIcon starredOnly={starredOnly} onChange={onStarredOnly} />
+        </div>
       </div>
       <div className="project-collections">
         {groups.map((group) => {
@@ -1875,14 +2132,12 @@ function AgentProjectCollections({
                         ))}
                       </div>
                       {page.hasMore && (
-                        <button
-                          className="secondary compact-button project-load-more"
-                          type="button"
-                          disabled={page.loading}
-                          onClick={() => void loadProject(group, true)}
+                        <div
+                          className="project-load-more load-more-sentinel"
+                          ref={(node) => { projectLoadMoreRefs.current[projectKey] = node }}
                         >
-                          {page.loading ? '加载中...' : '继续加载'}
-                        </button>
+                          <span>{page.loading ? '正在加载下一页…' : ''}</span>
+                        </div>
                       )}
                     </>
                   ) : page?.loading ? (
@@ -1896,6 +2151,11 @@ function AgentProjectCollections({
           )
         })}
       </div>
+      {hasMore && (
+        <div className="load-more-sentinel" ref={loadMoreRef}>
+          <span>{loadingMore ? '正在加载下一页…' : ''}</span>
+        </div>
+      )}
     </>
   )
 }
@@ -2043,14 +2303,7 @@ function EnhancedSearchView({
       <header className="page-header"><h2>搜索</h2></header>
       <div className="filters">
         <input value={enhancedQuery} onChange={(event) => onQuery(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && onSearch()} placeholder="搜索标题、原文、摘要、标签、项目、待办、知识" />
-        <select value={platformFilter} onChange={(event) => onPlatform(event.target.value)}>
-          <option value="">全部平台</option>
-          {platformNames.map((platform) => (
-            <option key={platform} value={platform}>
-              {platform}
-            </option>
-          ))}
-        </select>
+        <PlatformSelect value={platformFilter} options={platformNames} onChange={onPlatform} />
         <select value={projectFilter} onChange={(event) => onProject(event.target.value)}>
           <option value="">全部项目</option>
           {projects.map((project) => (
@@ -2686,16 +2939,16 @@ function ImportView({
         <div className="quick-import-bar">
           <div className="panel-actions">
             <button className="primary compact-button" type="button" disabled={requestingSync !== null} onClick={() => onRequestSync('chatgpt', 'https://chatgpt.com/')}>
-              {requestingSync === 'chatgpt' ? '登记中…' : '导入 ChatGPT'}
+              <span className="button-with-icon"><PlatformIcon platform="ChatGPT" />{requestingSync === 'chatgpt' ? '登记中…' : '导入 ChatGPT'}</span>
             </button>
             <button className="primary compact-button" type="button" disabled={requestingSync !== null} onClick={() => onRequestSync('claude', 'https://claude.ai/settings/data-privacy-controls')}>
-              {requestingSync === 'claude' ? '登记中…' : '导入 Claude'}
+              <span className="button-with-icon"><PlatformIcon platform="Claude" />{requestingSync === 'claude' ? '登记中…' : '导入 Claude'}</span>
             </button>
             <button className="primary compact-button" type="button" disabled={requestingSync !== null} onClick={() => onRequestSync('deepseek', 'https://chat.deepseek.com/')}>
-              {requestingSync === 'deepseek' ? '登记中…' : '导入 DeepSeek'}
+              <span className="button-with-icon"><PlatformIcon platform="DeepSeek" />{requestingSync === 'deepseek' ? '登记中…' : '导入 DeepSeek'}</span>
             </button>
             <button className="primary compact-button" type="button" disabled={requestingSync !== null} onClick={() => onRequestSync('gemini', 'https://takeout.google.com/settings/takeout')}>
-              {requestingSync === 'gemini' ? '登记中…' : '导入 Gemini'}
+              <span className="button-with-icon"><PlatformIcon platform="Gemini" />{requestingSync === 'gemini' ? '登记中…' : '导入 Gemini'}</span>
             </button>
           </div>
           <span
@@ -2722,7 +2975,7 @@ function ImportView({
             return (
               <article className="import-card" key={item.kind}>
                 <div className="import-card-info">
-                  <h3>{item.name}</h3>
+                  <h3><PlatformIcon platform={item.name} /><span>{item.name}</span></h3>
                   <small className={`sync-hint ${sync?.last_sync_at ? '' : 'never'}`}>
                     {formatSyncAge(sync)}
                     {sync?.conversation_count ? `，已存 ${sync.conversation_count} 场` : ''}

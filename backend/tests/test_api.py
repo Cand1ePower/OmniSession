@@ -176,7 +176,7 @@ def test_source_sync_status_reports_recent_import(tmp_path: Path) -> None:
     empty = client.get("/api/sources/status")
     assert empty.status_code == 200
     empty_rows = {row["kind"]: row for row in empty.json()}
-    assert set(empty_rows) == {"chatgpt", "gemini", "deepseek", "claude", "codex", "claude_code"}
+    assert set(empty_rows) == {"chatgpt", "gemini", "deepseek", "claude", "codex", "claude_code", "antigravity"}
     assert all(row["last_sync_at"] is None and row["conversation_count"] == 0 for row in empty_rows.values())
 
     zip_path = tmp_path / "chatgpt.zip"
@@ -496,6 +496,41 @@ def test_dashboard_and_enhanced_list_use_normalized_fields(tmp_path: Path) -> No
     assert conversations[0]["platform"] == "ChatGPT"
     assert "编程开发" in conversations[0]["tags"]
     assert "AI / RAG / Agent" in conversations[0]["tags"]
+
+
+def test_dashboard_uses_updated_at_when_created_at_is_missing(tmp_path: Path) -> None:
+    settings.database_path = tmp_path / "dashboard-activity-fallback.sqlite3"
+    with get_connection(settings.database_path) as connection:
+        init_db(connection)
+        connection.execute(
+            "INSERT INTO sources(id, kind, name, original_path, file_hash) VALUES (1, 'claude_code', 'Claude Code', '', 'claude-code-source')"
+        )
+        for index, updated_at in enumerate(("2026-07-26T10:00:00Z", "2026-08-04T10:00:00Z")):
+            conversation = ImportedConversation(
+                source_kind="claude_code",
+                source_conversation_id=f"claude-activity-{index}",
+                title=f"Claude Code activity {index}",
+                created_at=None,
+                updated_at=updated_at,
+                metadata={},
+                raw={},
+                content_hash=f"claude-activity-hash-{index}",
+                messages=[],
+                platform="Claude Code",
+                source_type="local_agent",
+            )
+            assert insert_conversation(connection, source_id=1, conversation=conversation)
+        connection.commit()
+
+    dashboard = TestClient(app).get("/api/dashboard", params={"platform": "Claude Code"})
+
+    assert dashboard.status_code == 200
+    dashboard_json = dashboard.json()
+    assert dashboard_json["earliest_conversation_at"].startswith("2026-07-26")
+    trend_30d = dashboard_json["trend_30d"]
+    assert sum(point["conversation_count"] for point in trend_30d) == 2
+    assert next(point for point in trend_30d if point["period"] == "2026-07-26")["conversation_count"] == 1
+    assert next(point for point in trend_30d if point["period"] == "2026-08-04")["conversation_count"] == 1
 
 
 def test_tags_projects_analysis_queue_prompts_and_llm_settings(tmp_path: Path, monkeypatch) -> None:

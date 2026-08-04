@@ -1160,29 +1160,38 @@ def similar_conversations(connection: sqlite3.Connection, *, conversation_id: in
     return sorted(results, key=lambda item: item["score"], reverse=True)[:limit]
 
 
-def dashboard_summary(connection: sqlite3.Connection) -> sqlite3.Row:
+_CONVERSATION_ACTIVITY_SQL = "COALESCE(created_at, updated_at, imported_at)"
+
+
+def dashboard_summary(connection: sqlite3.Connection, platform: str | None = None) -> sqlite3.Row:
+    where_sql = "WHERE platform = ?" if platform else ""
+    params = (platform,) if platform else ()
     return connection.execute(
-        """
+        f"""
         SELECT
             COUNT(*) AS total_conversations,
             COALESCE(SUM(message_count), 0) AS total_messages,
             COALESCE(SUM(user_message_count), 0) AS user_messages,
             COALESCE(SUM(assistant_message_count), 0) AS assistant_messages,
             COUNT(DISTINCT platform) AS platform_count,
-            MIN(COALESCE(created_at, imported_at)) AS earliest_conversation_at,
+            MIN({_CONVERSATION_ACTIVITY_SQL}) AS earliest_conversation_at,
             MAX(COALESCE(updated_at, created_at, imported_at)) AS latest_conversation_at,
             MAX(imported_at) AS latest_imported_at,
-            SUM(CASE WHEN date(COALESCE(created_at, imported_at)) >= date('now', '-6 days') THEN 1 ELSE 0 END) AS conversations_this_week,
-            SUM(CASE WHEN strftime('%Y-%m', COALESCE(created_at, imported_at)) = strftime('%Y-%m', 'now') THEN 1 ELSE 0 END) AS conversations_this_month
+            SUM(CASE WHEN date({_CONVERSATION_ACTIVITY_SQL}) >= date('now', '-6 days') THEN 1 ELSE 0 END) AS conversations_this_week,
+            SUM(CASE WHEN strftime('%Y-%m', {_CONVERSATION_ACTIVITY_SQL}) = strftime('%Y-%m', 'now') THEN 1 ELSE 0 END) AS conversations_this_month
         FROM conversations
-        """
+        {where_sql}
+        """ ,
+        params,
     ).fetchone()
 
 
-def platform_statistics(connection: sqlite3.Connection) -> list[sqlite3.Row]:
+def platform_statistics(connection: sqlite3.Connection, platform: str | None = None) -> list[sqlite3.Row]:
+    where_sql = "WHERE platform = ?" if platform else ""
+    params = (platform,) if platform else ()
     return list(
         connection.execute(
-            """
+            f"""
             SELECT
                 platform,
                 COUNT(*) AS conversation_count,
@@ -1191,9 +1200,11 @@ def platform_statistics(connection: sqlite3.Connection) -> list[sqlite3.Row]:
                 COALESCE(SUM(assistant_message_count), 0) AS assistant_message_count,
                 MAX(COALESCE(updated_at, created_at, imported_at)) AS last_used_at
             FROM conversations
+            {where_sql}
             GROUP BY platform
             ORDER BY conversation_count DESC, message_count DESC, platform ASC
-            """
+            """,
+            params,
         )
     )
 
@@ -1257,25 +1268,32 @@ def source_sync_status(connection: sqlite3.Connection) -> list[dict]:
     return results
 
 
-def time_trend_statistics(connection: sqlite3.Connection, *, bucket: str) -> list[sqlite3.Row]:
+def time_trend_statistics(
+    connection: sqlite3.Connection,
+    *,
+    bucket: str,
+    platform: str | None = None,
+) -> list[sqlite3.Row]:
     if bucket == "12m":
         first_period_sql = "strftime('%Y-%m', date('now', 'start of month', '-11 months'))"
         next_period_sql = "strftime('%Y-%m', date(period || '-01', '+1 month'))"
         last_period_sql = "strftime('%Y-%m', 'now')"
-        period_sql = "strftime('%Y-%m', COALESCE(created_at, imported_at))"
+        period_sql = f"strftime('%Y-%m', {_CONVERSATION_ACTIVITY_SQL})"
         range_sql = "date('now', 'start of month', '-11 months')"
     elif bucket == "30d":
         first_period_sql = "date('now', '-29 days')"
         next_period_sql = "date(period, '+1 day')"
         last_period_sql = "date('now')"
         range_sql = "date('now', '-29 days')"
-        period_sql = "date(COALESCE(created_at, imported_at))"
+        period_sql = f"date({_CONVERSATION_ACTIVITY_SQL})"
     else:
         first_period_sql = "date('now', '-6 days')"
         next_period_sql = "date(period, '+1 day')"
         last_period_sql = "date('now')"
         range_sql = "date('now', '-6 days')"
-        period_sql = "date(COALESCE(created_at, imported_at))"
+        period_sql = f"date({_CONVERSATION_ACTIVITY_SQL})"
+    platform_sql = " AND platform = ?" if platform else ""
+    params = (platform,) if platform else ()
     return list(
         connection.execute(
             f"""
@@ -1293,7 +1311,7 @@ def time_trend_statistics(connection: sqlite3.Connection, *, bucket: str) -> lis
                     COALESCE(SUM(user_message_count), 0) AS user_message_count,
                     COALESCE(SUM(assistant_message_count), 0) AS assistant_message_count
                 FROM conversations
-                WHERE date(COALESCE(created_at, imported_at)) >= {range_sql}
+                WHERE date({_CONVERSATION_ACTIVITY_SQL}) >= {range_sql}{platform_sql}
                 GROUP BY period
             )
             SELECT
@@ -1304,7 +1322,8 @@ def time_trend_statistics(connection: sqlite3.Connection, *, bucket: str) -> lis
             FROM periods
             LEFT JOIN totals ON totals.period = periods.period
             ORDER BY periods.period ASC
-            """
+            """,
+            params,
         )
     )
 

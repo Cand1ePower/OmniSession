@@ -768,13 +768,14 @@ def conversations_page(
 
 
 @router.get("/dashboard", response_model=DashboardResponse)
-def dashboard() -> DashboardResponse:
+def dashboard(platform: str | None = Query(default=None)) -> DashboardResponse:
+    selected_platform = platform.strip() if platform and platform.strip() else None
     with get_connection() as connection:
-        summary = dashboard_summary(connection)
-        platforms = platform_statistics(connection)
-        trend_7d = time_trend_statistics(connection, bucket="7d")
-        trend_30d = time_trend_statistics(connection, bucket="30d")
-        trend_12m = time_trend_statistics(connection, bucket="12m")
+        summary = dashboard_summary(connection, selected_platform)
+        platforms = platform_statistics(connection, selected_platform)
+        trend_7d = time_trend_statistics(connection, bucket="7d", platform=selected_platform)
+        trend_30d = time_trend_statistics(connection, bucket="30d", platform=selected_platform)
+        trend_12m = time_trend_statistics(connection, bucket="12m", platform=selected_platform)
     return DashboardResponse(
         total_conversations=summary["total_conversations"],
         total_messages=summary["total_messages"],

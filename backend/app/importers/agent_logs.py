@@ -133,6 +133,7 @@ def _parse_jsonl_session(
         if extracted_list:
             for extracted in extracted_list:
                 messages.append(extracted)
+                created_at = created_at or extracted.created_at
                 updated_at = extracted.created_at or updated_at
         elif raw.get("timestamp"):
             updated_at = timestamp_to_iso(raw.get("timestamp")) or updated_at
