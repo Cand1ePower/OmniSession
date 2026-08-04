@@ -102,6 +102,7 @@ from app.core.llm_provider import LLMProviderError, build_llm_provider
 from app.core.embedding_provider import EmbeddingProviderError, build_embedding_provider
 from app.core.normalize import normalize_conversation
 from app.importers.agent_logs import AgentLogImportError, parse_agent_logs
+from app.importers.antigravity import AntigravityImportError, default_workspace_storage, parse_antigravity_sessions
 from app.importers.chatgpt import ChatGPTImportError, parse_chatgpt_export, parse_conversation_payload
 from app.importers.vendor_files import VendorImportError, parse_vendor_export
 from app.models.schemas import (
@@ -235,6 +236,12 @@ def scan_codex(path: str | None = Query(default=None)) -> ImportTaskResponse:
 def scan_claude_code(path: str | None = Query(default=None)) -> ImportTaskResponse:
     scan_path = Path(path).expanduser() if path else Path.home() / ".claude" / "projects"
     return _scan_agent_logs(kind="claude_code", path=scan_path)
+
+
+@router.post("/imports/antigravity/scan", response_model=ImportTaskResponse)
+def scan_antigravity(path: str | None = Query(default=None)) -> ImportTaskResponse:
+    scan_path = Path(path).expanduser() if path else default_workspace_storage()
+    return _scan_antigravity(path=scan_path)
 
 
 @router.get("/imports/auto-rescan/status", response_model=AutoRescanStatus)
@@ -565,6 +572,27 @@ def _scan_agent_logs(*, kind: str, path: Path) -> ImportTaskResponse:
                 skipped_items=0,
                 error_message=str(exc),
             )
+            row = get_import_task(connection, task_id)
+    if row is None:
+        raise HTTPException(status_code=500, detail="Import task disappeared")
+    return _task_response(row)
+
+
+def _scan_antigravity(*, path: Path) -> ImportTaskResponse:
+    with transaction() as connection:
+        task_id = create_import_task(connection, "antigravity")
+    try:
+        parse_result = parse_antigravity_sessions(path)
+        row = _persist_parse_result(
+            task_id=task_id,
+            kind="antigravity",
+            name=f"antigravity: {path}",
+            original_path=str(path),
+            parse_result=parse_result,
+        )
+    except AntigravityImportError as exc:
+        with transaction() as connection:
+            finish_import_task(connection, task_id, status="failed", total_items=0, processed_items=0, imported_items=0, skipped_items=0, error_message=str(exc))
             row = get_import_task(connection, task_id)
     if row is None:
         raise HTTPException(status_code=500, detail="Import task disappeared")

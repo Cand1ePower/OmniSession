@@ -5,11 +5,12 @@ import remarkGfm from 'remark-gfm'
 import './App.css'
 
 const queryApiBase = new URLSearchParams(window.location.search).get('apiBase')
-const API_BASE = queryApiBase ?? import.meta.env.VITE_API_BASE ?? 'http://127.0.0.1:8000/api'
+// Web mode must use the same origin: a remote browser cannot reach this PC's 127.0.0.1.
+const API_BASE = queryApiBase ?? (window.location.protocol.startsWith('http') ? `${window.location.origin}/api` : import.meta.env.VITE_API_BASE ?? 'http://127.0.0.1:8000/api')
 
 type ViewMode = 'search' | 'conversations' | 'review' | 'import' | 'settings'
 type ReviewTab = 'overview' | 'timeline' | 'reports'
-type ProviderKind = 'chatgpt' | 'gemini' | 'deepseek' | 'claude' | 'codex' | 'claude-code'
+type ProviderKind = 'chatgpt' | 'gemini' | 'deepseek' | 'claude' | 'codex' | 'claude-code' | 'antigravity'
 
 type ImportTask = {
   id: number
@@ -411,6 +412,14 @@ const providers: Provider[] = [
     scanEndpoint: '/imports/claude-code/scan',
     actionLabel: '扫描默认目录',
   },
+  {
+    kind: 'antigravity',
+    sourceKind: 'antigravity',
+    name: 'Antigravity',
+    description: '扫描 Antigravity 本机工作区中的 Agent 对话。',
+    scanEndpoint: '/imports/antigravity/scan',
+    actionLabel: '扫描默认目录',
+  },
 ]
 
 const conversationPageSize = 80
@@ -519,7 +528,7 @@ function App() {
 
   async function loadConversations(options: { append?: boolean } = {}) {
     const offset = options.append ? conversations.length : 0
-    const localAgentPlatform = platformFilter === 'Codex' || platformFilter === 'Claude Code'
+    const localAgentPlatform = ['Codex', 'Claude Code', 'Antigravity'].includes(platformFilter)
     const params = new URLSearchParams({
       limit: String(localAgentPlatform ? 200 : conversationPageSize),
       offset: String(offset),
@@ -1046,11 +1055,7 @@ function App() {
     <main className="shell">
       <aside className="nav">
         <div className="nav-brand">
-          <div className="brand-mark" aria-hidden>
-            <IconBrand />
-          </div>
           <div className="brand-copy">
-            <p className="eyebrow">Local-first</p>
             <h1>
               OmniSession
               <span
@@ -1111,7 +1116,7 @@ function App() {
         </div>
       </aside>
 
-      <section className="content">
+      <section className="content" key={view}>
         {view === 'review' && (
           <ReviewView
             tab={reviewTab}
@@ -1362,7 +1367,7 @@ function DashboardView({
       </header>
 
       {dashboard.total_conversations === 0 ? (
-        <EmptyState title="还没有导入数据" body="先进入导入数据页，导入 ChatGPT、Gemini、DeepSeek、Codex 或 Claude Code 对话。" />
+        <EmptyState title="还没有导入数据" body="先进入导入数据页，导入 ChatGPT、Gemini、DeepSeek、Codex、Claude Code 或 Antigravity 对话。" />
       ) : (
         <>
           <div className="stats-grid dashboard-stats">
@@ -1427,61 +1432,71 @@ function DashboardView({
 }
 
 function TrendChart({ trend, mode }: { trend: TimeTrendPoint[]; mode: '7d' | '30d' | '12m' }) {
-  const maxima = {
-    conversations: Math.max(1, ...trend.map((point) => point.conversation_count)),
-    users: Math.max(1, ...trend.map((point) => point.user_message_count)),
-    assistants: Math.max(1, ...trend.map((point) => point.assistant_message_count)),
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
+  const metrics = [
+    { key: 'conversations', label: '对话数', value: (point: TimeTrendPoint) => Number(point.conversation_count) || 0 },
+    { key: 'users', label: '用户消息数', value: (point: TimeTrendPoint) => Number(point.user_message_count) || 0 },
+    { key: 'assistants', label: 'AI 消息数', value: (point: TimeTrendPoint) => Number(point.assistant_message_count) || 0 },
+  ] as const
+  const width = 1000
+  const height = 280
+  const left = 20
+  const right = 20
+  const top = 18
+  const bottom = 42
+  const plotHeight = height - top - bottom
+  const maximums = Object.fromEntries(metrics.map((metric) => [metric.key, Math.max(1, ...trend.map(metric.value))])) as Record<(typeof metrics)[number]['key'], number>
+  const xAt = (index: number) => left + ((width - left - right) * index) / Math.max(1, trend.length - 1)
+  const yAt = (point: TimeTrendPoint, metric: (typeof metrics)[number]) => top + plotHeight - (metric.value(point) / maximums[metric.key]) * plotHeight
+  const linePath = (metric: (typeof metrics)[number]) => trend.reduce((path, point, index) => {
+    const x = xAt(index)
+    const y = yAt(point, metric)
+    if (index === 0) return `M ${x} ${y}`
+    const previous = trend[index - 1]
+    return `${path} Q ${(xAt(index - 1) + x) / 2} ${yAt(previous, metric)} ${x} ${y}`
+  }, '')
+  const areaPath = (metric: (typeof metrics)[number]) => {
+    if (!trend.length) return ''
+    return `${linePath(metric)} L ${xAt(trend.length - 1)} ${top + plotHeight} L ${xAt(0)} ${top + plotHeight} Z`
   }
-  const columnWidth = mode === '30d' ? 34 : mode === '12m' ? 60 : 76
-  const chartWidth = Math.max(560, trend.length * columnWidth)
+  const hoveredPoint = hoveredIndex === null ? null : trend[hoveredIndex]
+  const hoverX = hoveredIndex === null ? 0 : xAt(hoveredIndex)
+  const hoverY = hoveredPoint ? Math.min(...metrics.map((metric) => yAt(hoveredPoint, metric))) : 0
+  const tooltipTop = Math.max(12, Math.min(height - 112, hoverY < 88 ? hoverY + 14 : hoverY - 106))
+  const setHoverFromPointer = (event: React.MouseEvent<HTMLDivElement>) => {
+    const bounds = event.currentTarget.getBoundingClientRect()
+    const ratio = Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width))
+    setHoveredIndex(Math.round(ratio * Math.max(0, trend.length - 1)))
+  }
 
   return (
-    <div className="trend-chart">
-      <div className="trend-legend" aria-label="趋势图图例">
-        <span><i className="trend-swatch conversations" />对话数</span>
-        <span><i className="trend-swatch users" />用户消息数</span>
-        <span><i className="trend-swatch assistants" />AI 消息数</span>
-        <small>三项指标分别按自身峰值显示，悬停查看准确数量</small>
-      </div>
-      <div className="trend-scroll">
-        <div className="trend-columns" style={{ minWidth: `${chartWidth}px` }}>
-          {trend.map((point, index) => {
-            const label = trendAxisLabel(point.period, index, trend.length, mode)
-            return (
-              <div
-                className="trend-column"
-                key={point.period}
-                aria-label={`${point.period}：${point.conversation_count} 场对话，${point.user_message_count} 条用户消息，${point.assistant_message_count} 条 AI 消息`}
-              >
-                <div className="trend-bars">
-                  <i
-                    className="trend-bar conversations"
-                    style={{ height: `${trendBarHeight(point.conversation_count, maxima.conversations)}%` }}
-                    title={`${point.period} · 对话数 ${point.conversation_count}`}
-                  />
-                  <i
-                    className="trend-bar users"
-                    style={{ height: `${trendBarHeight(point.user_message_count, maxima.users)}%` }}
-                    title={`${point.period} · 用户消息数 ${point.user_message_count}`}
-                  />
-                  <i
-                    className="trend-bar assistants"
-                    style={{ height: `${trendBarHeight(point.assistant_message_count, maxima.assistants)}%` }}
-                    title={`${point.period} · AI 消息数 ${point.assistant_message_count}`}
-                  />
-                </div>
-                <span className="trend-axis-label">{label}</span>
-              </div>
-            )
-          })}
+    <div className="trend-chart" onMouseMove={setHoverFromPointer} onMouseLeave={() => setHoveredIndex(null)}>
+      <div className="trend-plot" role="img" aria-label="按日期展示对话数、用户消息数与 AI 消息数的趋势图">
+        <svg className="trend-svg" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            {metrics.map((metric) => <linearGradient id={`trend-${metric.key}`} key={metric.key} x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="currentColor" stopOpacity=".25" /><stop offset="1" stopColor="currentColor" stopOpacity="0" /></linearGradient>)}
+          </defs>
+          {[0.25, 0.5, 0.75, 1].map((ratio) => <line className="trend-grid-line" key={ratio} x1={left} x2={width - right} y1={top + plotHeight * ratio} y2={top + plotHeight * ratio} />)}
+          {metrics.map((metric) => <path className={`trend-area ${metric.key}`} key={`area-${metric.key}`} d={areaPath(metric)} />)}
+          {metrics.map((metric) => <path className={`trend-line ${metric.key}`} key={metric.key} d={linePath(metric)} />)}
+          {hoveredPoint && <line className="trend-cursor" x1={hoverX} x2={hoverX} y1={top} y2={top + plotHeight} />}
+          {hoveredPoint && metrics.map((metric) => <circle className={`trend-point ${metric.key}`} key={metric.key} cx={hoverX} cy={yAt(hoveredPoint, metric)} r="4.5" />)}
+        </svg>
+        {hoveredPoint && (
+          <output className="trend-tooltip-float" aria-live="polite" style={{ left: `${(hoverX / width) * 100}%`, top: `${(tooltipTop / height) * 100}%` }}>
+            <strong>{hoveredPoint.period}</strong>
+            {metrics.map((metric) => <span key={metric.key}><i className={`trend-swatch ${metric.key}`} />{metric.label}：{metric.value(hoveredPoint)}</span>)}
+          </output>
+        )}
+        <div className="trend-axis" style={{ '--trend-count': trend.length } as React.CSSProperties} aria-hidden="true">
+          {trend.map((point, index) => <span key={point.period}>{trendAxisLabel(point.period, index, trend.length, mode)}</span>)}
         </div>
+      </div>
+      <div className="trend-legend trend-legend-bottom" aria-label="趋势图图例">
+        {metrics.map((metric) => <span key={metric.key}><i className={`trend-swatch ${metric.key}`} />{metric.label}</span>)}
       </div>
     </div>
   )
-}
-
-function trendBarHeight(value: number, maximum: number) {
-  return value <= 0 ? 0 : Math.max(4, (value / maximum) * 100)
 }
 
 function trendAxisLabel(period: string, index: number, total: number, mode: '7d' | '30d' | '12m') {
@@ -1537,20 +1552,15 @@ function ConversationWorkspace({
 }) {
   return (
     <section className="page-grid">
-      <header className="page-header">
-        <div>
-          <p className="eyebrow">统一对话模型</p>
-          <h2>对话库</h2>
-        </div>
-      </header>
-      <div className={`filters ${platformFilter === 'Codex' || platformFilter === 'Claude Code' ? 'local-agent-filters' : ''}`}>
+      <header className="page-header"><h2>对话库</h2></header>
+      <div className={`filters ${['Codex', 'Claude Code', 'Antigravity'].includes(platformFilter) ? 'local-agent-filters' : ''}`}>
         <input value={query} onChange={(event) => onQuery(event.target.value)} placeholder="搜索标题、内容、标签、项目、摘要" />
         <select
           value={platformFilter}
           onChange={(event) => {
             const nextPlatform = event.target.value
             onPlatform(nextPlatform)
-            if (nextPlatform === 'Codex' || nextPlatform === 'Claude Code') onProject('')
+            if (['Codex', 'Claude Code', 'Antigravity'].includes(nextPlatform)) onProject('')
           }}
         >
           <option value="">全部平台</option>
@@ -1560,7 +1570,7 @@ function ConversationWorkspace({
             </option>
           ))}
         </select>
-        {platformFilter !== 'Codex' && platformFilter !== 'Claude Code' && (
+        {!['Codex', 'Claude Code', 'Antigravity'].includes(platformFilter) && (
           <select value={projectFilter} onChange={(event) => onProject(event.target.value)}>
             <option value="">全部项目</option>
             {projects.map((project) => (
@@ -1635,7 +1645,7 @@ function ConversationList({
   onLoadMore: () => void
 }) {
   const listSentinelRef = useRef<HTMLDivElement | null>(null)
-  const groupLocalAgentSessions = platformFilter === 'Codex' || platformFilter === 'Claude Code'
+  const groupLocalAgentSessions = ['Codex', 'Claude Code', 'Antigravity'].includes(platformFilter)
 
   // 触底自动翻页:哨兵进入视口就取下一页(按钮保留作为兜底)。
   useEffect(() => {
@@ -2030,15 +2040,7 @@ function EnhancedSearchView({
 }) {
   return (
     <section className="page-grid">
-      <header className="page-header">
-        <div>
-          <p className="eyebrow">全文检索</p>
-          <h2>搜索</h2>
-        </div>
-        <button className="primary" type="button" disabled={!enhancedQuery.trim()} onClick={onSearch}>
-          搜索
-        </button>
-      </header>
+      <header className="page-header"><h2>搜索</h2></header>
       <div className="filters">
         <input value={enhancedQuery} onChange={(event) => onQuery(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && onSearch()} placeholder="搜索标题、原文、摘要、标签、项目、待办、知识" />
         <select value={platformFilter} onChange={(event) => onPlatform(event.target.value)}>
@@ -2064,6 +2066,7 @@ function EnhancedSearchView({
           <option value="90">最近 90 天</option>
           <option value="365">最近一年</option>
         </select>
+        <button className="primary compact-button" type="button" disabled={!enhancedQuery.trim()} onClick={onSearch}>搜索</button>
       </div>
       <Panel title="搜索结果">
         {results.length ? (
@@ -2203,12 +2206,7 @@ function SettingsView({
 
   return (
     <section className="page-grid">
-      <header className="page-header">
-        <div>
-          <p className="eyebrow">本地配置</p>
-          <h2>设置</h2>
-        </div>
-      </header>
+      <header className="page-header"><h2>设置</h2></header>
       <div className="two-column">
         <Panel
           title="AI 服务（LLM API）"
@@ -2234,10 +2232,6 @@ function SettingsView({
           }
         >
           <div className="settings-form">
-            <p className="muted">
-              任意 OpenAI 兼容接口（OpenAI / DeepSeek / 硅基流动 / Ollama 等）。当前用于「回顾 → 报告」的 AI
-              叙事总结；Key 只明文存在本地 SQLite，不会随应用上传。
-            </p>
             <label>
               <span>Base URL（如 https://api.deepseek.com/v1）</span>
               <input value={llmBaseUrl} onChange={(event) => setLlmBaseUrl(event.target.value)} placeholder="https://api.example.com/v1" />
@@ -2687,13 +2681,7 @@ function ImportView({
   const recentAutoImports = (downloadWatch?.recent ?? []).filter((item) => item.status !== 'baseline').slice(0, 3)
   return (
     <section className="page-grid">
-      <header className="page-header">
-        <div>
-          <p className="eyebrow">数据进出</p>
-          <h2>导入与备份</h2>
-        </div>
-      </header>
-
+      <header className="page-header"><h2>导入与备份</h2></header>
       <section className="panel quick-import-panel">
         <div className="quick-import-bar">
           <div className="panel-actions">
@@ -2714,7 +2702,7 @@ function ImportView({
             className={`ext-badge ${extensionStatus?.online ? 'on' : 'off'}`}
             title={extensionStatus?.last_seen_at ? `最近心跳：${formatDate(extensionStatus.last_seen_at)}` : '扩展从未连接过'}
           >
-            {extensionStatus?.online ? '● 扩展已连接' : '○ 扩展未连接'}
+            {extensionStatus?.online ? '● 浏览器扩展已连接' : '○ 浏览器扩展未连接'}
           </span>
         </div>
         {!extensionStatus?.online && (
@@ -2769,7 +2757,7 @@ function ImportView({
           })}
         </div>
         <p className="muted">
-          Codex 与 Claude Code 每 5 分钟自动扫描本机目录；网页平台的导出包只要落到下载目录（{downloadWatch?.directory ?? '~/Downloads'}）就会被自动导入。
+          Codex 与 Claude Code 每 5 分钟自动扫描本机目录；Antigravity 可按需扫描其本机工作区；网页平台的导出包只要落到下载目录（{downloadWatch?.directory ?? '~/Downloads'}）就会被自动导入。
         </p>
         {recentAutoImports.length > 0 && (
           <div className="watch-list">
@@ -3244,25 +3232,6 @@ function iconProps(size = 16) {
   }
 }
 
-function IconBrand() {
-  return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden>
-      <path
-        d="M7 8.5C7 6.015 9.239 4 12 4s5 2.015 5 4.5S14.761 13 12 13"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-      <path
-        d="M17 15.5c0 2.485-2.239 4.5-5 4.5s-5-2.015-5-4.5S9.239 11 12 11"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-    </svg>
-  )
-}
-
 function IconChart() {
   return (
     <svg {...iconProps()}>
@@ -3428,6 +3397,7 @@ function sourceName(kind: string) {
     claude: 'Claude',
     codex: 'Codex',
     claude_code: 'Claude Code',
+    antigravity: 'Antigravity',
   }
   return names[kind] ?? kind
 }

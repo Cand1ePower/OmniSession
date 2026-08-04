@@ -12,6 +12,7 @@ from app.config import settings
 DEFAULT_AGENT_DIRS: dict[str, Path] = {
     "codex": Path.home() / ".codex" / "sessions",
     "claude_code": Path.home() / ".claude" / "projects",
+    "antigravity": Path.home() / ".gemini",
 }
 
 _lock = threading.Lock()
@@ -24,28 +25,30 @@ _state: dict = {
 }
 
 
-def _fingerprint(root: Path) -> tuple | None:
-    """None = 目录不存在;() = 没有 jsonl;否则为 (path, mtime_ns, size) 元组序列。"""
+def _fingerprint(root: Path, kind: str | None = None) -> tuple | None:
+    """None = 目录不存在;() = 没有匹配文件;否则为 (path, mtime_ns, size) 元组序列。"""
     if not root.exists():
         return None
     entries = []
-    for file in sorted(root.rglob("*.jsonl")):
-        try:
-            stat = file.stat()
-        except OSError:
-            continue
-        entries.append((str(file), stat.st_mtime_ns, stat.st_size))
+    patterns = ("*.jsonl", "*.db", "*.vscdb") if kind == "antigravity" else ("*.jsonl",)
+    for pattern in patterns:
+        for file in sorted(root.rglob(pattern)):
+            try:
+                stat = file.stat()
+            except OSError:
+                continue
+            entries.append((str(file), stat.st_mtime_ns, stat.st_size))
     return tuple(entries)
 
 
 def check_and_rescan_once(dirs: dict[str, Path] | None = None) -> list[dict]:
     """检查每个 agent 目录,有变化才重扫。首次调用(无历史指纹)必然重扫 = 启动时自动重扫。"""
-    from app.api.routes import _scan_agent_logs  # 延迟导入,避免 core -> api 的模块级依赖
+    from app.api.routes import _scan_agent_logs, _scan_antigravity  # 延迟导入,避免 core -> api 的模块级依赖
 
     results: list[dict] = []
     for kind, root in (dirs if dirs is not None else DEFAULT_AGENT_DIRS).items():
         checked_at = datetime.now(UTC).isoformat(timespec="seconds")
-        fingerprint = _fingerprint(root)
+        fingerprint = _fingerprint(root, kind=kind)
         with _lock:
             previous = dict(_state["sources"].get(kind, {}))
         entry = {
@@ -69,7 +72,10 @@ def check_and_rescan_once(dirs: dict[str, Path] | None = None) -> list[dict]:
         else:
             entry["changed"] = True
             try:
-                task = _scan_agent_logs(kind=kind, path=root)
+                if kind == "antigravity":
+                    task = _scan_antigravity(path=root)
+                else:
+                    task = _scan_agent_logs(kind=kind, path=root)
                 entry["status"] = task.status
                 entry["task_id"] = task.id
                 entry["imported_items"] = task.imported_items

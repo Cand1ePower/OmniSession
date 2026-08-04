@@ -15,6 +15,7 @@ PLATFORM_NAMES = {
     "deepseek": "DeepSeek",
     "codex": "Codex",
     "claude_code": "Claude Code",
+    "antigravity": "Antigravity",
 }
 
 SOURCE_TYPES = {
@@ -23,6 +24,7 @@ SOURCE_TYPES = {
     "deepseek": "web_export",
     "codex": "local_file",
     "claude_code": "local_file",
+    "antigravity": "local_file",
 }
 
 USER_ROLES = {"user", "human"}
@@ -62,7 +64,7 @@ def normalize_conversation(
     rule_text = " ".join([title, clean_content, conversation.summary or "", conversation.project or ""])
     tags = apply_tag_rules(rule_text, tag_rules)
     project = conversation.project
-    if conversation.source_kind in ("codex", "claude_code"):
+    if conversation.source_kind in ("codex", "claude_code", "antigravity"):
         # 本机 agent 会话的工作目录就是天然的项目归属,比任何关键词规则都准。
         project = project_from_cwd(safe_text((conversation.metadata or {}).get("cwd")))
     user_count = sum(1 for message in messages if message.role == "user")
