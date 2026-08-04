@@ -43,5 +43,9 @@ pnpm-debug.log*
 **/*.test.*
 **/*.spec.*
 
+# Local exports and render artifacts
+openai-chatgpt-web/
+output/
+
 # Local project state notes
 docs/PROJECT_STATE.local.md
