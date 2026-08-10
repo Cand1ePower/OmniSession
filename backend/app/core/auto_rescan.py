@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from app.config import settings
+from app.importers.grok import default_grok_sessions
 
 # Phase 2:启动时 + 后台周期性地增量重扫本机 agent 会话目录。
 # "增量"的判据是目录指纹(所有 *.jsonl 的路径 + mtime_ns + size):
@@ -13,6 +14,7 @@ DEFAULT_AGENT_DIRS: dict[str, Path] = {
     "codex": Path.home() / ".codex" / "sessions",
     "claude_code": Path.home() / ".claude" / "projects",
     "antigravity": Path.home() / ".gemini",
+    "grok": default_grok_sessions(),
 }
 
 _lock = threading.Lock()
@@ -30,7 +32,12 @@ def _fingerprint(root: Path, kind: str | None = None) -> tuple | None:
     if not root.exists():
         return None
     entries = []
-    patterns = ("*.jsonl", "*.db", "*.vscdb") if kind == "antigravity" else ("*.jsonl",)
+    if kind == "antigravity":
+        patterns = ("*.jsonl", "*.db", "*.vscdb")
+    elif kind == "grok":
+        patterns = ("updates.jsonl", "chat_history.jsonl", "summary.json")
+    else:
+        patterns = ("*.jsonl",)
     for pattern in patterns:
         for file in sorted(root.rglob(pattern)):
             try:
@@ -44,6 +51,8 @@ def _fingerprint(root: Path, kind: str | None = None) -> tuple | None:
 def check_and_rescan_once(dirs: dict[str, Path] | None = None) -> list[dict]:
     """检查每个 agent 目录,有变化才重扫。首次调用(无历史指纹)必然重扫 = 启动时自动重扫。"""
     from app.api.routes import _scan_agent_logs, _scan_antigravity  # 延迟导入,避免 core -> api 的模块级依赖
+
+    from app.api.routes import _scan_grok
 
     results: list[dict] = []
     for kind, root in (dirs if dirs is not None else DEFAULT_AGENT_DIRS).items():
@@ -74,6 +83,8 @@ def check_and_rescan_once(dirs: dict[str, Path] | None = None) -> list[dict]:
             try:
                 if kind == "antigravity":
                     task = _scan_antigravity(path=root)
+                elif kind == "grok":
+                    task = _scan_grok(path=root)
                 else:
                     task = _scan_agent_logs(kind=kind, path=root)
                 entry["status"] = task.status

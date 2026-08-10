@@ -1067,6 +1067,11 @@ select:disabled {
   background: rgba(178, 165, 200, 0.12);
 }
 
+.platform-icon-grok-cli {
+  color: #e7a66d;
+  background: rgba(231, 166, 109, 0.12);
+}
+
 .dashboard-platform-select {
   width: 168px;
 }

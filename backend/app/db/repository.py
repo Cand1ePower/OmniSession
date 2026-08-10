@@ -129,7 +129,7 @@ def insert_conversation(
     source_id: int,
     conversation: ImportedConversation,
 ) -> bool:
-    if conversation.source_kind in {"codex", "claude_code", "antigravity", "deepseek"} and conversation.source_conversation_id:
+    if conversation.source_kind in {"codex", "claude_code", "antigravity", "grok", "deepseek"} and conversation.source_conversation_id:
         existing = connection.execute(
             """
             SELECT id FROM conversations
@@ -447,7 +447,7 @@ def conversation_project_groups(
         query=query,
         starred=starred,
     )
-    local_agent_clause = "source_kind IN ('codex', 'claude_code', 'antigravity')"
+    local_agent_clause = "source_kind IN ('codex', 'claude_code', 'antigravity', 'grok')"
     where = f"{where} AND {local_agent_clause}" if where else f"WHERE {local_agent_clause}"
     groups: dict[str, dict] = {}
     for row in connection.execute(
@@ -1209,7 +1209,7 @@ def platform_statistics(connection: sqlite3.Connection, platform: str | None = N
     )
 
 
-KNOWN_SOURCE_KINDS = ("chatgpt", "gemini", "deepseek", "claude", "codex", "claude_code", "antigravity")
+KNOWN_SOURCE_KINDS = ("chatgpt", "gemini", "deepseek", "claude", "codex", "claude_code", "antigravity", "grok")
 
 
 def source_sync_status(connection: sqlite3.Connection) -> list[dict]:

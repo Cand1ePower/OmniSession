@@ -10,7 +10,7 @@ const API_BASE = queryApiBase ?? (window.location.protocol.startsWith('http') ? 
 
 type ViewMode = 'search' | 'conversations' | 'review' | 'import' | 'settings'
 type ReviewTab = 'overview' | 'timeline' | 'reports'
-type ProviderKind = 'chatgpt' | 'gemini' | 'deepseek' | 'claude' | 'codex' | 'claude-code' | 'antigravity'
+type ProviderKind = 'chatgpt' | 'gemini' | 'deepseek' | 'claude' | 'codex' | 'claude-code' | 'antigravity' | 'grok'
 
 type ImportTask = {
   id: number
@@ -420,11 +420,19 @@ const providers: Provider[] = [
     scanEndpoint: '/imports/antigravity/scan',
     actionLabel: '扫描默认目录',
   },
+  {
+    kind: 'grok',
+    sourceKind: 'grok',
+    name: 'Grok CLI',
+    description: '扫描本机 Grok CLI 的 sessions 会话目录。',
+    scanEndpoint: '/imports/grok/scan',
+    actionLabel: '扫描默认目录',
+  },
 ]
 
 const conversationPageSize = 80
 const messagePageSize = 50
-const localAgentPlatforms = ['Codex', 'Claude Code', 'Antigravity'] as const
+const localAgentPlatforms = ['Codex', 'Claude Code', 'Antigravity', 'Grok CLI'] as const
 const projectGroupingStorageKey = 'omnisession.conversation.project-grouping'
 
 function isLocalAgentPlatform(platform: string) {
@@ -1445,7 +1453,7 @@ function DashboardView({
       </header>
 
       {dashboard.total_conversations === 0 ? (
-        <EmptyState title="还没有导入数据" body="先进入导入数据页，导入 ChatGPT、Gemini、DeepSeek、Codex、Claude Code 或 Antigravity 对话。" />
+        <EmptyState title="还没有导入数据" body="先进入导入数据页，导入 ChatGPT、Gemini、DeepSeek、Codex、Claude Code、Antigravity 或 Grok CLI 对话。" />
       ) : (
         <>
           <div className="stats-grid dashboard-stats">
@@ -1594,6 +1602,7 @@ function PlatformIcon({ platform }: { platform: string }) {
     deepseek: 'DS',
     codex: '</>',
     antigravity: 'A',
+    'grok-cli': 'G',
   }
   return <span className={`platform-icon platform-icon-${key}`}>{marks[key] ?? platform.slice(0, 1).toUpperCase()}</span>
 }
@@ -3010,7 +3019,7 @@ function ImportView({
           })}
         </div>
         <p className="muted">
-          Codex 与 Claude Code 每 5 分钟自动扫描本机目录；Antigravity 可按需扫描其本机工作区；网页平台的导出包只要落到下载目录（{downloadWatch?.directory ?? '~/Downloads'}）就会被自动导入。
+          Codex、Claude Code 与 Grok CLI 每 5 分钟自动扫描本机目录；Antigravity 可按需扫描其本机工作区；网页平台的导出包只要落到下载目录（{downloadWatch?.directory ?? '~/Downloads'}）就会被自动导入。
         </p>
         {recentAutoImports.length > 0 && (
           <div className="watch-list">
@@ -3651,6 +3660,7 @@ function sourceName(kind: string) {
     codex: 'Codex',
     claude_code: 'Claude Code',
     antigravity: 'Antigravity',
+    grok: 'Grok CLI',
   }
   return names[kind] ?? kind
 }

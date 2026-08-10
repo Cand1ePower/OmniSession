@@ -19,15 +19,16 @@
 - DeepSeek 手动保存的 ZIP、JSON、HTML、TXT、Markdown 宽容导入。
 - Codex 本地 JSONL 会话目录扫描，默认 `%USERPROFILE%\.codex\sessions`。
 - Claude Code 本地 JSONL 会话目录扫描，默认 `%USERPROFILE%\.claude\projects`。
+- Grok CLI 本地会话目录扫描，默认 `%USERPROFILE%\.grok\sessions`，读取 `updates.jsonl`（旧格式回退到 `chat_history.jsonl`）。
 
 存储：SQLite 单文件，默认路径 `data/conversations.sqlite3`。
 
 自动同步（Phase 2，默认开启）：
 
-- **启动自动重扫**：应用启动时及之后每 5 分钟，按目录指纹增量重扫 Codex / Claude Code 会话目录（没变化不扫）；`AIMEM_AUTO_RESCAN=0` 关闭，`AIMEM_AUTO_RESCAN_INTERVAL` 调周期。
+- **启动自动重扫**：应用启动时及之后每 5 分钟，按目录指纹增量重扫 Codex / Claude Code / Grok CLI 会话目录（没变化不扫）；`AIMEM_AUTO_RESCAN=0` 关闭，`AIMEM_AUTO_RESCAN_INTERVAL` 调周期。
 - **下载目录监听**：每 60 秒检查下载目录（默认 `~/Downloads`，`AIMEM_DOWNLOAD_DIR` 可改），自动识别并导入新落地的 ChatGPT / Google Takeout / DeepSeek 导出包；应用启动前已存在的文件不会被自动导入；`AIMEM_DOWNLOAD_WATCH=0` 关闭。
 - **每来源同步状态**：导入页每个来源显示「上次同步 X 天前 / 从未同步」和已存对话数；网页平台超过 14 天未同步会亮黄条提醒。
-- **cwd 自动归项目**：Codex / Claude Code 会话按工作目录末级目录自动归入项目（存量启动时回填）。
+- **cwd 自动归项目**：Codex / Claude Code / Grok CLI 会话按工作目录末级目录自动归入项目（存量启动时回填）。
 - **每周自动备份**（设置里开启）：自动导出备份 ZIP 到可配置目录（填 OneDrive / NAS 路径即自动异地），滚动保留最近 5 份。
 - **浏览器扩展一键导出（ChatGPT / DeepSeek）**：装好 `extension/` 目录的 MV3 扩展（免配对，自动探测应用端口）后，应用里点「导出」，扩展会在平台页面自动完成导出点击；导出包下载落地即被自动导入。ChatGPT 需点一次平台确认邮件里的下载链接，DeepSeek 全自动。安装与验证见 `extension/README.md`。
 
@@ -48,7 +49,7 @@
 
 本地 Agent：
 
-1. 选择 Codex 或 Claude Code。
+1. 选择 Codex、Claude Code 或 Grok CLI。
 2. 点击扫描默认目录。
 3. 系统将 JSONL 会话解析为可读对话并写入 SQLite。
 
@@ -105,7 +106,7 @@ For direct Tailscale access, run `.\start-ai-memory.bat tailscale`; the frontend
 主 API（默认可用）：
 
 - `GET /api/health`、`GET /api/debug/logs`
-- `POST /api/imports/chatgpt` / `gemini` / `deepseek`、`POST /api/imports/codex/scan`、`POST /api/imports/claude-code/scan`、`GET /api/imports/{task_id}`
+- `POST /api/imports/chatgpt` / `gemini` / `deepseek`、`POST /api/imports/codex/scan` / `claude-code/scan` / `grok/scan`、`GET /api/imports/{task_id}`
 - `GET /api/sources/status`(每来源同步状态)、`GET /api/imports/auto-rescan/status`、`GET /api/downloads/watch/status`
 - 扩展(免 token):`GET /api/extension/status`、`POST /api/extension/heartbeat`、`GET /api/extension/install-guide`、`POST /api/extension/sync-requests`、`GET /api/extension/export-tasks`、`POST /api/extension/export-tasks/{id}/status`
 - `GET /api/conversations`、`GET /api/conversations/page`、`GET /api/conversations/{id}`、`PATCH /api/conversations/{id}`、`PATCH /api/conversations/{id}/project`、`DELETE /api/conversations/{id}`、`DELETE /api/conversations?source=...`、`POST /api/conversations/delete`

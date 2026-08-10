@@ -7,6 +7,7 @@ import sqlite3
 import threading
 import zipfile
 from datetime import UTC, datetime
+from functools import wraps
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import quote
@@ -104,6 +105,7 @@ from app.core.normalize import normalize_conversation
 from app.importers.agent_logs import AgentLogImportError, parse_agent_logs
 from app.importers.antigravity import AntigravityImportError, default_workspace_storage, parse_antigravity_sessions
 from app.importers.chatgpt import ChatGPTImportError, parse_chatgpt_export, parse_conversation_payload
+from app.importers.grok import GrokImportError, default_grok_sessions, parse_grok_sessions
 from app.importers.vendor_files import VendorImportError, parse_vendor_export
 from app.models.schemas import (
     AutoRescanStatus,
@@ -180,6 +182,7 @@ router = APIRouter()
 advanced_router = APIRouter()
 
 _worker_lock = threading.Lock()
+_DATABASE_WRITE_LOCK = threading.Lock()
 _worker_stop_event = threading.Event()
 _worker_thread: threading.Thread | None = None
 _worker_state = {
@@ -192,6 +195,15 @@ _worker_state = {
     "failed_jobs": 0,
     "last_error": "",
 }
+
+
+def _serialize_database_write(func):
+    @wraps(func)
+    def wrapped(*args, **kwargs):
+        with _DATABASE_WRITE_LOCK:
+            return func(*args, **kwargs)
+
+    return wrapped
 
 
 @router.get("/health", response_model=HealthResponse)
@@ -242,6 +254,12 @@ def scan_claude_code(path: str | None = Query(default=None)) -> ImportTaskRespon
 def scan_antigravity(path: str | None = Query(default=None)) -> ImportTaskResponse:
     scan_path = Path(path).expanduser() if path else default_workspace_storage()
     return _scan_antigravity(path=scan_path)
+
+
+@router.post("/imports/grok/scan", response_model=ImportTaskResponse)
+def scan_grok(path: str | None = Query(default=None)) -> ImportTaskResponse:
+    scan_path = Path(path).expanduser() if path else default_grok_sessions()
+    return _scan_grok(path=scan_path)
 
 
 @router.get("/imports/auto-rescan/status", response_model=AutoRescanStatus)
@@ -323,6 +341,7 @@ def extension_status() -> ExtensionStatus:
 
 
 @router.post("/extension/heartbeat")
+@_serialize_database_write
 def extension_heartbeat(payload: ExtensionHeartbeatRequest) -> dict:
     """扩展存活心跳(免 token:只记录"装了",不暴露任何数据;后端仅监听本机)。"""
     with transaction() as connection:
@@ -378,6 +397,7 @@ def create_sync_request(payload: ExtensionSyncCreateRequest) -> ExtensionSyncReq
 # ZIP 落地后由下载目录监听自动入库,形成闭环。
 
 @router.get("/extension/export-tasks", response_model=ExtensionTaskResponse)
+@_serialize_database_write
 def extension_export_tasks(platform: str = Query(min_length=1)) -> ExtensionTaskResponse:
     normalized = platform.strip().lower()
     with transaction() as connection:
@@ -548,6 +568,7 @@ async def _import_uploaded_file(file: UploadFile, *, kind: str) -> ImportTaskRes
     return _task_response(row)
 
 
+@_serialize_database_write
 def _scan_agent_logs(*, kind: str, path: Path) -> ImportTaskResponse:
     with transaction() as connection:
         task_id = create_import_task(connection, kind)
@@ -578,6 +599,7 @@ def _scan_agent_logs(*, kind: str, path: Path) -> ImportTaskResponse:
     return _task_response(row)
 
 
+@_serialize_database_write
 def _scan_antigravity(*, path: Path) -> ImportTaskResponse:
     with transaction() as connection:
         task_id = create_import_task(connection, "antigravity")
@@ -593,6 +615,37 @@ def _scan_antigravity(*, path: Path) -> ImportTaskResponse:
     except AntigravityImportError as exc:
         with transaction() as connection:
             finish_import_task(connection, task_id, status="failed", total_items=0, processed_items=0, imported_items=0, skipped_items=0, error_message=str(exc))
+            row = get_import_task(connection, task_id)
+    if row is None:
+        raise HTTPException(status_code=500, detail="Import task disappeared")
+    return _task_response(row)
+
+
+@_serialize_database_write
+def _scan_grok(*, path: Path) -> ImportTaskResponse:
+    with transaction() as connection:
+        task_id = create_import_task(connection, "grok")
+    try:
+        parse_result = parse_grok_sessions(path)
+        row = _persist_parse_result(
+            task_id=task_id,
+            kind="grok",
+            name=f"grok: {path}",
+            original_path=str(path),
+            parse_result=parse_result,
+        )
+    except GrokImportError as exc:
+        with transaction() as connection:
+            finish_import_task(
+                connection,
+                task_id,
+                status="failed",
+                total_items=0,
+                processed_items=0,
+                imported_items=0,
+                skipped_items=0,
+                error_message=str(exc),
+            )
             row = get_import_task(connection, task_id)
     if row is None:
         raise HTTPException(status_code=500, detail="Import task disappeared")

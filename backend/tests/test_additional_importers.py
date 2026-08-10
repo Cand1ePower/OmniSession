@@ -5,6 +5,7 @@ from pathlib import Path
 
 from app.importers.agent_logs import parse_agent_logs
 from app.importers.antigravity import parse_antigravity_sessions
+from app.importers.grok import parse_grok_sessions
 from app.importers.vendor_files import parse_vendor_export
 
 
@@ -441,6 +442,71 @@ def test_parse_claude_code_jsonl_session(tmp_path: Path) -> None:
     assert result.conversations[0].source_conversation_id == "claude-1"
     assert result.conversations[0].created_at == "2026-06-27T02:00:00Z"
     assert result.conversations[0].messages[0].content == "扫描 Claude Code"
+
+
+def test_parse_grok_cli_updates_and_chat_history(tmp_path: Path) -> None:
+    sessions = tmp_path / "grok" / "sessions" / "Y%3A%5CLLM%5CALL-ai-in" / "grok-session-1"
+    sessions.mkdir(parents=True)
+    (sessions / "summary.json").write_text(
+        json.dumps(
+            {
+                "info": {"id": "grok-session-1", "cwd": r"Y:\LLM\ALL-ai-in"},
+                "generated_title": "Grok 导入测试",
+                "created_at": "2026-08-10T10:00:00Z",
+                "updated_at": "2026-08-10T10:01:00Z",
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    updates = [
+        {"timestamp": 1786356000, "method": "session/update", "params": {"update": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "请读取"}}}},
+        {"timestamp": 1786356000, "method": "session/update", "params": {"update": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": " Grok CLI"}}}},
+        {"timestamp": 1786356001, "method": "session/update", "params": {"update": {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "internal"}}}},
+        {"timestamp": 1786356002, "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "已找到"}}}},
+        {"timestamp": 1786356002, "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "本地会话。"}}}},
+        {"timestamp": 1786356003, "method": "session/update", "params": {"update": {"sessionUpdate": "turn_completed"}}},
+    ]
+    (sessions / "updates.jsonl").write_text(
+        "\n".join(json.dumps(item, ensure_ascii=False) for item in updates),
+        encoding="utf-8",
+    )
+
+    result = parse_grok_sessions(tmp_path / "grok" / "sessions")
+
+    assert result.errors == []
+    assert len(result.conversations) == 1
+    conversation = result.conversations[0]
+    assert conversation.source_kind == "grok"
+    assert conversation.source_conversation_id == "grok-session-1"
+    assert conversation.title == "Grok 导入测试"
+    assert conversation.metadata["cwd"] == r"Y:\LLM\ALL-ai-in"
+    assert [message.role for message in conversation.messages] == ["user", "assistant"]
+    assert [message.content for message in conversation.messages] == ["请读取 Grok CLI", "已找到本地会话。"]
+
+
+def test_parse_grok_cli_falls_back_to_chat_history(tmp_path: Path) -> None:
+    session = tmp_path / "sessions" / "workspace" / "grok-session-2"
+    session.mkdir(parents=True)
+    (session / "summary.json").write_text(
+        json.dumps({"info": {"id": "grok-session-2"}}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    (session / "chat_history.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps({"type": "system", "content": "ignore"}),
+                json.dumps({"type": "user", "content": [{"type": "text", "text": "旧格式问题"}]}, ensure_ascii=False),
+                json.dumps({"type": "assistant", "content": "旧格式回答"}, ensure_ascii=False),
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    result = parse_grok_sessions(tmp_path / "sessions")
+
+    assert len(result.conversations) == 1
+    assert [message.content for message in result.conversations[0].messages] == ["旧格式问题", "旧格式回答"]
 
 
 def test_parse_claude_code_skips_command_caveat_for_title(tmp_path: Path) -> None:

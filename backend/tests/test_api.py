@@ -1,7 +1,9 @@
 ﻿from __future__ import annotations
 
 import json
+import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
@@ -172,11 +174,11 @@ def test_source_sync_status_reports_recent_import(tmp_path: Path) -> None:
 
     client = TestClient(app)
 
-    # 尚未导入任何来源:五个已知来源都返回"从未同步"。
+    # 尚未导入任何来源:所有已知来源都返回"从未同步"。
     empty = client.get("/api/sources/status")
     assert empty.status_code == 200
     empty_rows = {row["kind"]: row for row in empty.json()}
-    assert set(empty_rows) == {"chatgpt", "gemini", "deepseek", "claude", "codex", "claude_code", "antigravity"}
+    assert set(empty_rows) == {"chatgpt", "gemini", "deepseek", "claude", "codex", "claude_code", "antigravity", "grok"}
     assert all(row["last_sync_at"] is None and row["conversation_count"] == 0 for row in empty_rows.values())
 
     zip_path = tmp_path / "chatgpt.zip"
@@ -212,6 +214,52 @@ def test_source_sync_status_reports_recent_import(tmp_path: Path) -> None:
     # 未导入过的来源仍然是"从未同步"。
     assert rows["codex"]["last_sync_at"] is None
     assert rows["codex"]["days_since_sync"] is None
+
+
+def test_grok_scan_waits_for_another_scan_before_touching_sqlite(tmp_path: Path) -> None:
+    from app.api import routes
+
+    settings.database_path = tmp_path / "grok-scan-lock.sqlite3"
+    with get_connection(settings.database_path) as connection:
+        init_db(connection)
+
+    session_dir = tmp_path / "sessions" / "session-1"
+    session_dir.mkdir(parents=True)
+    (session_dir / "summary.json").write_text(
+        json.dumps({"info": {"id": "session-1"}, "generated_title": "锁测试"}),
+        encoding="utf-8",
+    )
+    (session_dir / "updates.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "params": {
+                            "update": {"sessionUpdate": "user_message_chunk", "content": "用户消息"}
+                        }
+                    }
+                ),
+                json.dumps({"params": {"update": {"sessionUpdate": "turn_completed"}}}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    routes._DATABASE_WRITE_LOCK.acquire()
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(routes._scan_grok, path=session_dir.parent)
+            time.sleep(0.1)
+            assert not future.done()
+            routes._DATABASE_WRITE_LOCK.release()
+            result = future.result(timeout=5)
+    finally:
+        if routes._DATABASE_WRITE_LOCK.locked():
+            routes._DATABASE_WRITE_LOCK.release()
+
+    assert result.status == "success"
+    assert result.imported_items == 1
 
 
 def test_enhanced_search_message_locating_terms_and_days(tmp_path: Path) -> None:
